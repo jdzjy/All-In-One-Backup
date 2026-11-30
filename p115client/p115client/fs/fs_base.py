@@ -1774,6 +1774,7 @@ class P115FileSystemBase[P115PathType: P115PathBase](ABC):
     NO_INCREMENT: ClassVar[bool] = True
     path_class: ClassVar[type[P115PathType]]
     id: int = 0
+    client: P115Client
     refresh: bool = False
     full_loaded: bool = False
 
@@ -1786,7 +1787,7 @@ class P115FileSystemBase[P115PathType: P115PathBase](ABC):
     ):
         if isinstance(client, (str, PathLike)):
             client = P115Client(client)
-        self.client: P115Client = client
+        self.client = client
         self.refresh = refresh
         if id_to_readdir is None:
             id_to_readdir = {}
@@ -1831,8 +1832,9 @@ class P115FileSystemBase[P115PathType: P115PathBase](ABC):
     @abstractmethod
     def iterdir(
         self, 
-        id: int, 
+        id: int = 0, 
         /, 
+        *, 
         async_: Literal[False] = False, 
         **request_kwargs, 
     ) -> Iterable[MutableMapping]:
@@ -1841,8 +1843,9 @@ class P115FileSystemBase[P115PathType: P115PathBase](ABC):
     @abstractmethod
     def iterdir(
         self, 
-        id: int, 
+        id: int = 0, 
         /, 
+        *, 
         async_: Literal[True], 
         **request_kwargs, 
     ) -> AsyncIterable[MutableMapping]:
@@ -1850,8 +1853,9 @@ class P115FileSystemBase[P115PathType: P115PathBase](ABC):
     @abstractmethod
     def iterdir(
         self, 
-        id: int, 
+        id: int = 0, 
         /, 
+        *, 
         async_: Literal[False, True] = False, 
         **request_kwargs, 
     ) -> Iterable[MutableMapping] | AsyncIterable[MutableMapping]:

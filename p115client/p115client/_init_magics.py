@@ -1,14 +1,24 @@
-#!/usr/bin/env python3
 # encoding: utf-8
+#!/usr/bin/env python3
 
-__all__ = ["attr", "ancestors", "path", "listdir", "search", "dictdir", "pic_url", "url", "m3u8"]
+__all__ = [
+    "attr", "ancestors", "path", "listdir", "search", "dictdir", 
+    "pic_url", "url", "m3u8", "music", "video", 
+]
 
 from argparse import ArgumentParser
 from collections.abc import Callable
 from functools import partial
+from itertools import islice
+from json import dumps
+from operator import itemgetter
+from os import environ
+from platform import system
 from shlex import split as shlex_split
+from subprocess import check_call, check_output, CalledProcessError, PIPE
 
 from .client import P115Client
+from .exception import P115OSError
 from .tool import get_id
 from .util import is_valid_id, is_valid_pickcode
 
@@ -80,6 +90,7 @@ def listdir(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="罗列目录，获取名字")
     parser.add_argument("value", nargs="?", default=0, help="取值，id、pickcode 或 path")
     parser.add_argument("-r", "--refresh", action="store_true", help="是否刷新")
+    parser.add_argument("-f", "--full-path", action="store_true", help="显示完整路径")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -88,9 +99,10 @@ def listdir(client: P115Client, argv: str | list[str]):
     except SystemExit:
         return
 
-    id = get_id(client, value=args.value)
+    id = get_id(client, value=args.value, ensure_file=False)
+    getval = itemgetter(("name", "path")[args.full_path])
     for a in client.fs.readdir(id, refresh=args.refresh):
-        print(a["name"]+"/"[:a["is_dir"]], flush=True)
+        print(getval(a)+"/"[:a["is_dir"]], flush=True)
 
 
 def dictdir(client: P115Client, argv: str | list[str]):
@@ -105,7 +117,7 @@ def dictdir(client: P115Client, argv: str | list[str]):
     except SystemExit:
         return
 
-    id = get_id(client, value=args.value)
+    id = get_id(client, value=args.value, ensure_file=False)
     for a in client.fs.readdir(id, refresh=args.refresh):
         print(a["id"], a["name"]+"/"[:a["is_dir"]], flush=True)
 
@@ -119,6 +131,7 @@ def search(client: P115Client, argv: str | list[str]):
     parser.add_argument("-sf", "--suffix", default="", help="后缀，即扩展名")
     parser.add_argument("-tp", "--type", default=0, type=int, help="文件类型")
     parser.add_argument("-a", "--app", default="web", help="使用指定 app（设备）的接口")
+    parser.add_argument("-n", "--number", default=0, type=int, help="获取数据条数，最大 10,000")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -132,6 +145,9 @@ def search(client: P115Client, argv: str | list[str]):
         suffix = args.suffix
         type = args.type
         app = args.app
+        number = args.number
+        if number <= 0:
+            number = 10_000
         if share_code := args.share_code:
             from .tool import share_search_iter
             it = share_search_iter(
@@ -142,6 +158,7 @@ def search(client: P115Client, argv: str | list[str]):
                 cid=cid, 
                 suffix=suffix, 
                 type=type, 
+                page_size=number, 
             )
         else:
             from .tool import search_iter
@@ -152,9 +169,10 @@ def search(client: P115Client, argv: str | list[str]):
                 suffix=suffix, 
                 type=type, 
                 app=app, 
+                page_size=number, 
             )
-        for a in it:
-            print(a["id"], a["name"]+"/"[:a["is_dir"]], flush=True)
+        for i, a in enumerate(islice(it, number), 1):
+            print(f"[\x1b[32;1m{i}\x1b[0m]", a["id"], a["name"]+"/"[:a["is_dir"]], flush=True)
 
 
 def pic_url(client: P115Client, argv: str | list[str]):
@@ -209,7 +227,7 @@ def url(client: P115Client, argv: str | list[str]):
     parser.add_argument("-s", "--share-code", help="分享码")
     parser.add_argument("-r", "--receive-code", default="", help="提取码，也就是分享密码")
     parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
-    parser.add_argument("-a", "--app", default="web", help="使用指定 app（设备）的接口")
+    parser.add_argument("-a", "--app", default="os_windows", help="使用指定 app（设备）的接口")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -235,12 +253,13 @@ def url(client: P115Client, argv: str | list[str]):
             user_agent=user_agent, 
             app=app, 
         )
-        print(url, "#value=", value, sep="")
+        print(url, "#value=", value, "&headers=", dumps(url["headers"], separators=(",", ":")), sep="")
 
 
 def m3u8(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="批量获取 M3U8 链接")
     parser.add_argument("values", metavar="value", nargs="+", help="取值，id、pickcode 或 path")
+    parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
     parser.add_argument("-a", "--app", default="android", help="使用指定 app（设备）的接口")
 
     if isinstance(argv, str):
@@ -250,26 +269,171 @@ def m3u8(client: P115Client, argv: str | list[str]):
     except SystemExit:
         return
 
-    from json import dumps
-
+    user_agent = args.user_agent
     app = args.app
     if app == "open":
         fs_video: Callable = client.fs_video_open
     elif app in ("", "web", "desktop", "aps"):
-        fs_video = client.fs_video
+        #fs_video = client.fs_video
+        for value in args.values:
+            id = get_id(client, value=value)
+            content = client.request(
+                url = f"https://115.com/api/video/m3u8/{client.to_pickcode(id)}.m3u8", 
+                headers={"user-agent": user_agent}, 
+                parse=False, 
+                raise_for_status=False, 
+            )
+            if content:
+                parts = content.decode("ascii").split("\r\n")
+                print(max(
+                    (int(attr.split(',')[2].partition("x")[2]), url) 
+                    for attr, url in zip(parts[1::2], parts[2::2])
+                )[1] + f"&id={id}")
+        return
     else:
         fs_video = partial(client.fs_video_app, app=app)
 
     for value in args.values:
         id = get_id(client, value=value)
         resp = fs_video(id)
-        if resp["state"]:
-            if "data" in resp:
-                print("#", dumps(resp["data"], ensure_ascii=False))
-                print(max(resp["data"]["video_url"], key=lambda a: a["width"])["url"])
-            else:
-                print("#", dumps(resp, ensure_ascii=False))
-                print(resp["video_url"])
-            print()
+        if resp["state"] and (ls := resp["data"]["video_url"]):
+            print(max(ls, key=lambda a: a["height"])["url"] + f"&id={id}")
 
+
+def music(client: P115Client, argv: str | list[str]):
+    parser = ArgumentParser(prog="批量获取音乐播放链接")
+    parser.add_argument("values", metavar="value", nargs="+", help="取值，id、pickcode 或 path")
+    parser.add_argument("-a", "--app", default="web", help="使用指定 app（设备）的接口")
+
+    if isinstance(argv, str):
+        argv = shlex_split(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return
+
+    app = args.app
+    get_url = client.download_url_music
+    for value in args.values:
+        id = get_id(client, value=value)
+        try:
+            url = get_url(id, app=app)
+        except P115OSError:
+            continue
+        print(url + f"&id={id}")
+
+
+def video(client: P115Client, argv: str | list[str]):
+    parser = ArgumentParser(prog="批量获取音乐播放链接")
+    parser.add_argument("values", metavar="value", nargs="+", help="取值，id、pickcode 或 path")
+    parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
+    parser.add_argument("-a", "--app", default="android", help="使用指定 app（设备）的接口")
+
+    if isinstance(argv, str):
+        argv = shlex_split(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return
+
+    user_agent = args.user_agent
+    app = args.app
+    get_url = client.download_url
+    for value in args.values:
+        id = get_id(client, value=value)
+        try:
+            url = get_url(id, app=app, is_video=True, user_agent=user_agent)
+        except P115OSError:
+            continue
+        print(url + f"&id={id}")
+
+
+open_m3u8: Callable
+if "TERMUX_VERSION" in environ:
+    def open_m3u8(client: P115Client, argv: str | list[str]):
+        parser = ArgumentParser(prog="播放 m3u8，唤起应用时视为 mp4 文件")
+        parser.add_argument("value", help="取值，id、pickcode 或 path")
+
+        if isinstance(argv, str):
+            argv = shlex_split(argv)
+        try:
+            args = parser.parse_args(argv)
+        except SystemExit:
+            return
+
+        id = get_id(client, value=args.value)
+        resp = client.fs_video_app(id)
+        if resp["state"] and (ls := resp["data"]["video_url"]):
+            url = ls[0]["url"]
+            check_call(["xdg-open", url, "--content-type", "video/mp4"])
+
+    __all__.append("open_m3u8")
+elif system() == "Darwin":
+    def _cmd(cmd_argv: list[str], /) -> None | str:
+        try:
+            result = check_output(cmd_argv, stderr=PIPE, text=True)
+            return result.partition("\n")[0]
+        except (CalledProcessError, FileNotFoundError):
+            return None
+
+    def get_default_app(name_or_ext: str, /) -> None | str:
+        return _cmd(["duti", "-x", name_or_ext])
+
+    def get_buddle_id(*apps) -> None | str:
+        for app in apps:
+            if buddle_id := _cmd(["osascript", "-e", f'id of app "{app}"']):
+                return buddle_id
+        return None
+
+    def open_m3u8(client: P115Client, argv: str | list[str]):
+        parser = ArgumentParser(prog="播放 m3u8，唤起应用时视为 mp4 文件")
+        parser.add_argument("value", help="取值，id、pickcode 或 path")
+        parser.add_argument("-a", "--app", help="指定打开的应用，默认自动确定，保底是 'QuickTime Player'（可简写成 quicktime）")
+
+        if isinstance(argv, str):
+            argv = shlex_split(argv)
+        try:
+            args = parser.parse_args(argv)
+        except SystemExit:
+            return
+
+        id = get_id(client, value=args.value)
+        resp = client.fs_video_app(id)
+        if resp["state"] and (ls := resp["data"]["video_url"]):
+            url = ls[0]["url"]
+            cmd_argv = ["open", "--url", url]
+            if app := args.app or get_default_app(".mp4"):
+                if app.lower() == "quicktime":
+                    app = "QuickTime Player"
+                cmd_argv.extend(["-a", app])
+            elif buddle_id := get_buddle_id("vlc", "iina", "mpv"):
+                cmd_argv.extend(["-b", buddle_id])
+            else:
+                # 或者 cmd_argv.extend(["-b", "com.apple.QuickTimePlayerX"])
+                cmd_argv.extend(["-a", "QuickTime Player"])
+            check_call(cmd_argv)
+
+    __all__.append("open_m3u8")
+elif system() == "Windows":
+    def open_m3u8(client: P115Client, argv: str | list[str]):
+        parser = ArgumentParser(prog="播放 m3u8")
+        parser.add_argument("value", help="取值，id、pickcode 或 path")
+        parser.add_argument("-a", "--app", default="wmplayer.exe", help="指定打开的应用，默认使用 wmplayer.exe")
+
+        if isinstance(argv, str):
+            argv = shlex_split(argv)
+        try:
+            args = parser.parse_args(argv)
+        except SystemExit:
+            return
+
+        id = get_id(client, value=args.value)
+        resp = client.fs_video_app(id)
+        if resp["state"] and (ls := resp["data"]["video_url"]):
+            url = ls[0]["url"]
+            check_call(f'start "" "{args.app}" "{url}"', shell=True)
+
+    __all__.append("open_m3u8")
+
+# TODO: 增加 %traverse, %tree，允许排除文件或目录
 # TODO: 增加 %download, %upload，上传和下载允许指定数据库，以便下次继续
