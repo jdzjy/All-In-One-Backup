@@ -227,7 +227,7 @@ def pass_captcha(
         ocr = DdddOcr(show_ad=False).classification
 
         while not pass_captcha(client, ocr=ocr):
-            pass
+            print("失败重试 ...")
 
     通常，你需要先检测是否触发了验证码拦截
 

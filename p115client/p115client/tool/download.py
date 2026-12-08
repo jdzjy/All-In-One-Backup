@@ -15,7 +15,7 @@ from collections.abc import (
 )
 from functools import partial
 from inspect import isawaitable
-from operator import methodcaller
+from operator import itemgetter, methodcaller
 from itertools import cycle
 from os import cpu_count, makedirs, PathLike
 from os.path import dirname, getsize
@@ -49,8 +49,7 @@ from ..util import (
     share_extract_payload, unescape_115_charref, is_valid_sha1, unescape_115_charref, 
 )
 from .attr import (
-    normalize_attr_simple, get_attr, get_info, get_id, share_get_id, 
-    _get_id, _get_pickcode, 
+    normalize_attr_simple, get_attr, get_info, get_id, share_get_id, _get_id, _get_pickcode, 
 )
 from .iterdir import iterdir, iter_files
 
@@ -622,6 +621,7 @@ def iter_download_nodes(
     page_size: int = 5000, 
     files: bool = True, 
     ensure_name: bool = False, 
+    use_supervision: bool = False, 
     get_raw: bool = False, 
     id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
     ordered: bool = False, 
@@ -641,6 +641,7 @@ def iter_download_nodes(
     page_size: int = 5000, 
     files: bool = True, 
     ensure_name: bool = False, 
+    use_supervision: bool = False, 
     get_raw: bool = False, 
     id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
     ordered: bool = False, 
@@ -659,6 +660,7 @@ def iter_download_nodes(
     page_size: int = 5000, 
     files: bool = True, 
     ensure_name: bool = False, 
+    use_supervision: bool = False, 
     get_raw: bool = False, 
     id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
     ordered: bool = False, 
@@ -677,6 +679,7 @@ def iter_download_nodes(
     :param page_size: 分页大小，取值范围 1~5000
     :param files: 如果为 True，则只获取文件，否则只获取目录
     :param ensure_name: 确保返回数据中有 "name" 字段
+    :param use_supervision: 如果为 True，则调用 ``client.fs_supervison_list``，虽然稍慢，但会得到更多信息（"is_collect" 和 "type" 等）
     :param get_raw: 返回原始数据
     :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典
     :param ordered: 是否按 page 升序输出
@@ -856,41 +859,95 @@ def iter_download_nodes(
                         yield Yield(ls)
     it = run_gen_step_iter(gen_step, async_)
     if ensure_name:
-        file_skim = client.fs_file_skim
-        def update_attrs_by_data(attrs, data, /):
-            if get_raw:
-                f_pickcode, f_name = "pc", "fn"
+        if use_supervision:
+            if app in ("", "web", "desktop", "aps"):
+                fs_supervision_list: Callable = client.fs_supervision_list
             else:
-                f_pickcode, f_name = "pickcode", "name"
-            if "sha1" in attrs[0]:
-                nodes: dict = {
-                    node["pick_code"]: unescape_115_charref(node["file_name"]) 
-                    for node in data
-                }
-                for attr in attrs:
-                    if name := nodes.get(attr[f_pickcode]):
-                        attr[f_name] = name
-            else:
-                nodes = {
-                    node["pick_code"]: (
-                        unescape_115_charref(node["file_name"]), 
-                        node["sha1"], 
-                    ) for node in data
-                }
-                for attr in attrs:
-                    if name_sha1 := nodes.get(attr[f_pickcode]):
-                        attr[f_name] = name_sha1[0]
-                        attr["sha1"] = name_sha1[1]
-        def ensure_names(attrs: Sequence[dict], /):
-            if not attrs:
+                fs_supervision_list = client.fs_supervision_list_app
+            def update_attrs_by_data(attrs, data, /):
+                if get_raw:
+                    for attr in attrs:
+                        if info := data.get(attr["pc"]):
+                            attr["fn"] = info["file_name"]
+                            attr["sha1"] = info["file_sha1"]
+                else:
+                    for attr in attrs:
+                        if info := data.get(attr["pickcode"]):
+                            attr.update(normalize_attr_simple(info))
+            def ensure_names(attrs: Sequence[dict], /):
+                if not attrs:
+                    return attrs
+                get_key = itemgetter("pc" if get_raw else "pickcode")
+                if async_:
+                    async def request(attrs=attrs, /):
+                        resp = await fs_supervision_list(
+                            map(get_key, attrs), 
+                            async_=True, 
+                            **request_kwargs, 
+                        )
+                        if resp.get("error") != "文件不存在":
+                            check_response(resp)
+                            update_attrs_by_data(attrs, resp["data"])
+                        return attrs
+                    return request()
+                else:
+                    resp = fs_supervision_list(
+                        map(get_key, attrs), 
+                        **request_kwargs, 
+                    )
+                    check_response(resp)
+                    update_attrs_by_data(attrs, resp["data"])
                 return attrs
-            elif async_:
-                async def request(attrs=attrs, /):
+        else:
+            file_skim = client.fs_file_skim
+            def update_attrs_by_data(attrs, data, /):
+                if get_raw:
+                    f_pickcode, f_name = "pc", "fn"
+                else:
+                    f_pickcode, f_name = "pickcode", "name"
+                if "sha1" in attrs[0]:
+                    nodes: dict = {
+                        node["pick_code"]: unescape_115_charref(node["file_name"]) 
+                        for node in data
+                    }
+                    for attr in attrs:
+                        if name := nodes.get(attr[f_pickcode]):
+                            attr[f_name] = name
+                else:
+                    nodes = {
+                        node["pick_code"]: (
+                            unescape_115_charref(node["file_name"]), 
+                            node["sha1"], 
+                        ) for node in data
+                    }
+                    for attr in attrs:
+                        if name_sha1 := nodes.get(attr[f_pickcode]):
+                            attr[f_name] = name_sha1[0]
+                            attr["sha1"] = name_sha1[1]
+            def ensure_names(attrs: Sequence[dict], /):
+                if not attrs:
+                    return attrs
+                elif async_:
+                    async def request(attrs=attrs, /):
+                        while True:
+                            resp = await file_skim(
+                                (a["id"] for a in attrs), 
+                                method="POST", 
+                                async_=True, 
+                                **request_kwargs, 
+                            )
+                            if resp["state"] or resp.get("error") != "参数错误。":
+                                break
+                        if resp.get("error") != "文件不存在":
+                            check_response(resp)
+                            update_attrs_by_data(attrs, resp["data"])
+                        return attrs
+                    return request()
+                else:
                     while True:
-                        resp = await file_skim(
+                        resp = file_skim(
                             (a["id"] for a in attrs), 
                             method="POST", 
-                            async_=True, 
                             **request_kwargs, 
                         )
                         if resp["state"] or resp.get("error") != "参数错误。":
@@ -898,21 +955,7 @@ def iter_download_nodes(
                     if resp.get("error") != "文件不存在":
                         check_response(resp)
                         update_attrs_by_data(attrs, resp["data"])
-                    return attrs
-                return request()
-            else:
-                while True:
-                    resp = file_skim(
-                        (a["id"] for a in attrs), 
-                        method="POST", 
-                        **request_kwargs, 
-                    )
-                    if resp["state"] or resp.get("error") != "参数错误。":
-                        break
-                if resp.get("error") != "文件不存在":
-                    check_response(resp)
-                    update_attrs_by_data(attrs, resp["data"])
-            return attrs
+                return attrs
         it = conmap(ensure_names, it, max_workers=max_workers, async_=async_)
     return chain_from_iterable(it, async_=async_)
 

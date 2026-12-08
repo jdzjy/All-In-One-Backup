@@ -202,8 +202,8 @@ class P115Recyclebin:
         /, 
         start: int = 0, 
         page_size: int = 1150, 
-        order: Literal["", "dtime", "file_size"] = "", 
-        asc: Literal["", 0, 1] = "", 
+        order: Literal["", "dtime", "file_size"] = "dtime", 
+        asc: Literal["", 0, 1] | bool = 0, 
         *, 
         async_: Literal[False] = False, 
         **request_kwargs, 
@@ -215,8 +215,8 @@ class P115Recyclebin:
         /, 
         start: int = 0, 
         page_size: int = 1150, 
-        order: Literal["", "dtime", "file_size"] = "", 
-        asc: Literal["", 0, 1] = "", 
+        order: Literal["", "dtime", "file_size"] = "dtime", 
+        asc: Literal["", 0, 1] | bool = 0, 
         *, 
         async_: Literal[True], 
         **request_kwargs, 
@@ -227,8 +227,8 @@ class P115Recyclebin:
         /, 
         start: int = 0, 
         page_size: int = 1150, 
-        order: Literal["", "dtime", "file_size"] = "", 
-        asc: Literal["", 0, 1] = "", 
+        order: Literal["", "dtime", "file_size"] = "dtime", 
+        asc: Literal["", 0, 1] | bool = 0, 
         *, 
         async_: Literal[False, True] = False, 
         **request_kwargs, 
@@ -265,13 +265,73 @@ class P115Recyclebin:
         return run_gen_step_iter(gen_step, async_)
 
     @overload
+    def iter_aid_7(
+        self, 
+        /, 
+        start: int = 0, 
+        page_size: int = 1150, 
+        order: str = "user_utime", 
+        asc: Literal["", 0, 1] | bool = 0, 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> Iterator[dict]:
+        ...
+    @overload
+    def iter_aid_7(
+        self, 
+        /, 
+        start: int = 0, 
+        page_size: int = 1150, 
+        order: str = "user_utime", 
+        asc: Literal["", 0, 1] | bool = 0, 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> AsyncIterator[dict]:
+        ...
+    def iter_aid_7(
+        self, 
+        /, 
+        start: int = 0, 
+        page_size: int = 1150, 
+        order: str = "user_utime", 
+        asc: Literal["", 0, 1] | bool = 0, 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> Iterator[dict] | AsyncIterator[dict]:
+        """迭代获取回收站的文件信息，用 "https://webapi.115.com/files" 接口
+
+        .. caution::
+            可能包含一些虽然在回收站，但没有回收站 id 的条目，可能是被直接上传到回收站的
+        """
+        if start < 0:
+            start = 0
+        if page_size <= 0:
+            page_size = 1150
+        def gen_step():
+            from ..tool import iterdir
+            yield YieldFrom(iterdir(
+                self.client, 
+                start=start, 
+                page_size=page_size, 
+                order=order, 
+                asc=asc, 
+                payload={"aid": 7}, 
+                async_=async_, 
+                **request_kwargs, 
+            ))
+        return run_gen_step_iter(gen_step, async_)
+
+    @overload
     def list(
         self, 
         /, 
         start: int = 0, 
         limit: int = 0, 
-        order: Literal["", "dtime", "file_size"] = "", 
-        asc: Literal["", 0, 1] = "", 
+        order: Literal["", "dtime", "file_size"] = "dtime", 
+        asc: Literal["", 0, 1] | bool = 0, 
         *, 
         async_: Literal[False] = False, 
         **request_kwargs, 
@@ -283,8 +343,8 @@ class P115Recyclebin:
         /, 
         start: int = 0, 
         limit: int = 0, 
-        order: Literal["", "dtime", "file_size"] = "", 
-        asc: Literal["", 0, 1] = "", 
+        order: Literal["", "dtime", "file_size"] = "dtime", 
+        asc: Literal["", 0, 1] | bool = 0, 
         *, 
         async_: Literal[True], 
         **request_kwargs, 
@@ -295,8 +355,8 @@ class P115Recyclebin:
         /, 
         start: int = 0, 
         limit: int = 0, 
-        order: Literal["", "dtime", "file_size"] = "", 
-        asc: Literal["", 0, 1] = "", 
+        order: Literal["", "dtime", "file_size"] = "dtime", 
+        asc: Literal["", 0, 1] | bool = 0, 
         *, 
         async_: Literal[False, True] = False, 
         **request_kwargs, 

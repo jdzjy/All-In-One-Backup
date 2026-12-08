@@ -3,32 +3,36 @@
 
 __all__ = [
     "attr", "ancestors", "path", "listdir", "treedir", "listfile", 
-    "search", "pic_url", "url", "m3u8", "music", "video", "download", 
-    "listshare", 
+    "search", "url", "pic_url", "m3u8", "music", "video", "download", 
+    "listshare", "listdevice", 
 ]
 
-from argparse import ArgumentParser
+from argparse import ArgumentParser, RawTextHelpFormatter
 from collections.abc import Callable, Iterator, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from functools import partial
-from itertools import count, islice
+from itertools import islice
 from operator import itemgetter
 from os import environ
 from os.path import getsize, join as joinpath
 from platform import system
 from shlex import split as shlex_split
 from subprocess import check_call, check_output, CalledProcessError, DEVNULL
+from textwrap import indent
+from threading import Lock
 from time import time
+from traceback import format_exc
 
 from posixpatht import escape
 
 from .client import P115Client
-from .const import ACTUAL_TYPE_TO_SUFFIXES
+from .const import ACTUAL_TYPE_TO_SUFFIXES, AVAILABLE_APPS, SSOENT_TO_APP
 from .exception import P115OSError
 from .tool import (
     get_id, get_attr, get_path, get_url, traverse_tree_dfs, traverse_tree_line, 
     iter_files_skim, share_get_id, share_iterdir, share_iter_files, share_get_attr, 
-    share_get_ancestors, share_get_path, 
+    share_get_ancestors, share_get_path, share_traverse_tree_dfs, share_traverse_tree_line, 
 )
 from .util import is_valid_id, is_valid_pickcode, share_extract_payload, _colored_name
 
@@ -231,10 +235,10 @@ def listdir(client: P115Client, argv: str | list[str]):
             print(f"[\x1b[1m{i}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
 
 
-# TODO: 支持 share
 def treedir(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="罗列目录树")
     parser.add_argument("value", nargs="?", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
+    parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-f", "--full-path", action="store_true", help="显示完整路径")
     parser.add_argument("-fi", "--show-full-info", action="store_true", help="输出完整信息字典")
 
@@ -248,15 +252,26 @@ def treedir(client: P115Client, argv: str | list[str]):
     full_path = args.full_path
     if (value := args.value) is None:
         value = next(filter_pos_int(clipboard_get().split()), "")
-    id = get_id(client, value=value, ensure_file=False)
+    if share_code := args.share_code:
+        id = share_get_id(client, share_code, value=value, ensure_file=False)
+    else:
+        id = get_id(client, value=value, ensure_file=False)
     if args.show_full_info:
-        for attr in traverse_tree_dfs(client, id, with_path=full_path, with_ancestors=full_path):
+        if share_code:
+            it: Iterable[dict] = share_traverse_tree_dfs(client, share_code, cid=id, full_path=full_path)
+        else:
+            it = traverse_tree_dfs(client, id, with_path=full_path, with_ancestors=full_path)
+        for attr in it:
             print(json_dumps(attr), flush=True)
     else:
         n_dirs = 0
         n_files = -1
         start_t = time()
-        for line in traverse_tree_line(client, id, with_id=True, full_path=full_path, colored=True):
+        if share_code:
+            sit = share_traverse_tree_line(client, share_code, cid=id, with_id=True, full_path=full_path, colored=True)
+        else:
+            sit = traverse_tree_line(client, id, with_id=True, full_path=full_path, colored=True)
+        for line in sit:
             if line.endswith("/"):
                 n_dirs += 1
             else:
@@ -265,7 +280,7 @@ def treedir(client: P115Client, argv: str | list[str]):
         print(f"\n{n_dirs} directories, {n_files} files, took {time()-start_t:.6f} seconds")
 
 
-# TODO: 应当支持各种筛选参数
+# TODO: 应当支持各种筛选参数，以及索引范围
 def listfile(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="罗列所有文件（不含目录）")
     parser.add_argument("value", nargs="?", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
@@ -308,7 +323,7 @@ def listfile(client: P115Client, argv: str | list[str]):
             print(f"[\x1b[1m{i}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
 
 
-# TODO: 应当支持各种筛选参数
+# TODO: 应当支持各种筛选参数，以及索引范围
 def search(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="搜索，支持网盘和分享")
     parser.add_argument("value", nargs="?", default=".", help="关键词")
@@ -316,7 +331,7 @@ def search(client: P115Client, argv: str | list[str]):
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-sf", "--suffix", default="", help="后缀，即扩展名")
     parser.add_argument("-tp", "--type", default=0, type=int, help="文件类型")
-    parser.add_argument("-fc", default=0, type=int, help="筛选文件或目录：0:全部（默认） 1:只显示目录 2:只显示文件")
+    parser.add_argument("-fc", default=0, type=int, choices=(0, 1, 2), help="筛选文件或目录：0:全部（默认） 1:只显示目录 2:只显示文件")
     parser.add_argument("-a", "--app", default="web", help="使用指定 app（设备）的接口")
     parser.add_argument("-n", "--number", default=0, type=int, help="获取数据条数，最大 10,000")
     parser.add_argument("-fi", "--show-full-info", action="store_true", help="输出完整信息字典")
@@ -332,6 +347,7 @@ def search(client: P115Client, argv: str | list[str]):
     cid = args.cid
     suffix = args.suffix
     type = args.type
+    ensure_file = (None, False, True)[args.fc]
     app = args.app
     number = args.number
     if number <= 0:
@@ -346,6 +362,7 @@ def search(client: P115Client, argv: str | list[str]):
             suffix=suffix, 
             type=type, 
             page_size=number, 
+            ensure_file=ensure_file, 
         )
     else:
         from .tool import search_iter
@@ -357,6 +374,7 @@ def search(client: P115Client, argv: str | list[str]):
             type=type, 
             app=app, 
             page_size=number, 
+            ensure_file=ensure_file, 
         )
     if args.show_full_info:
         for a in islice(it, number):
@@ -365,6 +383,44 @@ def search(client: P115Client, argv: str | list[str]):
         for i, a in enumerate(islice(it, number), 1):
             name = a["name"]
             print(f"[\x1b[1m{i}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
+
+
+def url(client: P115Client, argv: str | list[str]):
+    parser = ArgumentParser(prog="批量获取下载链接")
+    parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
+    parser.add_argument("-c", "--cid", type=int, default=0, help="顶层目录 id")
+    parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
+    parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
+    parser.add_argument("-a", "--app", default="os_windows", help="使用指定 app（设备）的接口")
+
+    if isinstance(argv, str):
+        argv = shlex_split(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return
+
+    share_code = args.share_code
+    cid = args.cid
+    user_agent = args.user_agent
+    app = args.app
+    if not (values := args.values):
+        values = filter_pos_int(clipboard_get().split())
+    for value in values:
+        if not value:
+            continue
+        url = get_url(
+            client, 
+            value, 
+            share_code=share_code, 
+            cid=cid, 
+            user_agent=user_agent, 
+            app=app, 
+        )
+        if share_code:
+            print(url, "#value=", value, sep="", flush=True)
+        else:
+            print(url, "#value=", value, "&headers=", json_dumps(url["headers"]), sep="", flush=True)
 
 
 def pic_url(client: P115Client, argv: str | list[str]):
@@ -418,44 +474,6 @@ def pic_url(client: P115Client, argv: str | list[str]):
             continue
         sha1 = attr["sha1"]
         print(get_pic_url(client, sha1), "#sha1=", sha1, "&id=", attr["id"], "&name=", attr["name"], sep="", flush=True)
-
-
-def url(client: P115Client, argv: str | list[str]):
-    parser = ArgumentParser(prog="批量获取下载链接")
-    parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
-    parser.add_argument("-c", "--cid", type=int, default=0, help="顶层目录 id")
-    parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
-    parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
-    parser.add_argument("-a", "--app", default="os_windows", help="使用指定 app（设备）的接口")
-
-    if isinstance(argv, str):
-        argv = shlex_split(argv)
-    try:
-        args = parser.parse_args(argv)
-    except SystemExit:
-        return
-
-    share_code = args.share_code
-    cid = args.cid
-    user_agent = args.user_agent
-    app = args.app
-    if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
-    for value in values:
-        if not value:
-            continue
-        url = get_url(
-            client, 
-            value, 
-            share_code=share_code, 
-            cid=cid, 
-            user_agent=user_agent, 
-            app=app, 
-        )
-        if share_code:
-            print(url, "#value=", value, sep="", flush=True)
-        else:
-            print(url, "#value=", value, "&headers=", json_dumps(url["headers"]), sep="", flush=True)
 
 
 def m3u8(client: P115Client, argv: str | list[str]):
@@ -564,16 +582,23 @@ def video(client: P115Client, argv: str | list[str]):
         print(url + f"&id={id}", flush=True)
 
 
-# TODO: 增加 rich 进度条
-# TODO: 最终要把失败的条目罗列出来，且有序号
+# TODO: 允许筛选想要下载的文件
+# TODO: 允许不显示进度条
 def download(client: P115Client, argv: str | list[str]):
-    parser = ArgumentParser("下载文件或目录")
+    parser = ArgumentParser("下载文件或目录", formatter_class=RawTextHelpFormatter)
     parser.add_argument("value", nargs="?", default="", help="115 网盘的目录的路径、id 或者 pickcode")
     parser.add_argument("-t", "--target-dir", default="", help="文件保存的目录，默认是当前工作目录")
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-m", "--max-workers", type=int, default=5, help="最大工作线程数，默认是 5（不要小于 1 或大于 10）")
     parser.add_argument("-r", "--resume", action="store_true", help="断点续传，会自动跳过已经完成的（名字和大小相同）")
     parser.add_argument("-w", "--with-root", action="store_true", help="下载目录时，直接合并到目标目录，而不是到与源目录同名的子目录")
+    parser.add_argument("-f", "--full-path", action="store_true", help="下载时保持远程的完整路径，优先级高于 -w/--with-root")
+    parser.add_argument("-np", "--no-progress", action="store_true", help="关闭进度条")
+#     parser.add_argument("-mr", "--max-retries", default=-1, type=int, help="""\
+# 最大重试次数。
+#     - 如果 < 0（默认），则会对一些超时、网络请求错误进行无限重试，其它错误执行抛出
+#     - 如果 = 0，则一报错就抛出
+#     - 如果 > 0，则报错到达 1 + max_retries 次就抛出""")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -583,32 +608,14 @@ def download(client: P115Client, argv: str | list[str]):
         return
 
     from download import download
-
-    nskip = count(1).__next__
-    ndown = count(1).__next__
-
-    if args.resume:
-        def download_file(attr: dict, path: str, /):
-            resume = False
-            try:
-                local_file_size = getsize(path)
-            except FileNotFoundError:
-                pass
-            else:
-                if local_file_size == attr["size"]:
-                    print(f"\x1b[1;33mSKIP({nskip()})\x1b[0m: {path}")
-                    return False
-                resume = local_file_size < attr["size"]
-            url = get_url(client, attr["id"], share_code=share_code)
-            download(url, path, resume=resume, headers=url.get("headers"))
-            print(f"\x1b[1;32mSUCCESS({ndown()})\x1b[0m: {path}")
-            return True
-    else:
-        def download_file(attr: dict, path: str, /):
-            url = get_url(client, attr["id"], share_code=share_code)
-            download(url, path, headers=url.get("headers"))
-            print(f"\x1b[1;32mSUCCESS({ndown()})\x1b[0m: {path}")
-            return True
+    from rich.console import Console
+    from rich.highlighter import JSONHighlighter, ReprHighlighter
+    from rich.progress import (
+        Progress, FileSizeColumn, MofNCompleteColumn, SpinnerColumn, 
+        TimeElapsedColumn, TransferSpeedColumn, 
+    )
+    from rich.table import Table
+    from texttools import cycle_text, rotate_text
 
     match system():
         case "Windows":
@@ -626,29 +633,135 @@ def download(client: P115Client, argv: str | list[str]):
             def escape(name: str, /) -> str:
                 return name.replace("/", "⧸")
 
+    start_time = datetime.now()
+    stats: dict = {
+        "start_time": start_time, 
+        "elapsed": timedelta(0), 
+        "success": {"count": 0, "size": 0}, 
+        "failed": {"count": 0, "size": 0}, 
+        "skipped": {"count": 0, "size": 0}, 
+        "is_completed": False, 
+    }
+    ls_failed: list[tuple[dict, str, BaseException]] = []
+    count_lock = Lock()
+    js_hl = JSONHighlighter()
+    py_hl = ReprHighlighter()
+
+    no_progress = args.no_progress
+
+    if no_progress:
+        map_key_color = {
+            "success": "32", 
+            "failed": "31", 
+            "skipped": "33", 
+        }
+    else:
+        map_key_color = {
+            "success": "green", 
+            "failed": "red", 
+            "skipped": "yellow", 
+        }
+
+    def update_stats(key: str, attr: dict, path: str, /):
+        stats_of_key = stats[key]
+        with count_lock:
+            stats_of_key["count"] += 1
+            stats_of_key["size"] += attr["size"]
+            if no_progress:
+                msg = f"[\x1b[1;{map_key_color[key]}m{key.upper()}\x1b[0m](\x1b[32m{stats_of_key["count"]}\x1b[0m) \x1b[36m{attr["id"]}\x1b[0m ➜ \x1b[4;34m{path!r}\x1b[0m"
+                if key == "failed":
+                    msg += "\n" + indent(format_exc().strip(), "    ├─ ")
+                print(msg)
+            else:
+                msg = f"[[bold {map_key_color[key]}]{key.upper()}[/]]([green]{stats_of_key["count"]}[/green]) [cyan]{attr["id"]}[/] ➜ [blue underline]{path!r}[/]"
+                if key == "failed":
+                    msg += "\n" + indent(format_exc().strip(), "    ├─ ")
+                console_print(msg)
+                progress.update(statistics_bar, advance=1, description=update_stats_desc())
+
+    def add_report(_, attr):
+        update_desc = rotate_text(attr["name"], 32, interval=0.1).__next__
+        with count_lock:
+            progress.update(
+                statistics_bar, 
+                description=update_stats_desc(), 
+                total=progress.tasks[statistics_bar].total+attr["size"], 
+            )
+        task = progress.add_task(update_desc(), total=attr["size"])
+        try:
+            while not closed:
+                updated_size = yield
+                progress.update(task, description=update_desc(), advance=updated_size)
+                progress.update(
+                    statistics_bar, 
+                    description=update_stats_desc(), 
+                    advance=updated_size, 
+                )
+        finally:
+            progress.remove_task(task)
+
+    def download_file(attr: dict, path: str, /, resume=args.resume):
+        try:
+            if resume:
+                try:
+                    local_file_size = getsize(path)
+                except FileNotFoundError:
+                    resume = False
+                else:
+                    if local_file_size == attr["size"]:
+                        update_stats("skipped", attr, path)
+                        if not no_progress:
+                            with count_lock:
+                                progress.update(
+                                    statistics_bar, 
+                                    description=update_stats_desc(), 
+                                    total=progress.tasks[statistics_bar].total+attr["size"], 
+                                    advance=attr["size"], 
+                                )
+                        return
+                    resume = local_file_size < attr["size"]
+            url = get_url(client, attr["id"], share_code=share_code)
+            download(
+                url, 
+                path, 
+                headers=url.get("headers"), 
+                resume=resume, 
+                make_reporthook=None if no_progress else partial(add_report, attr=attr), 
+            )
+            update_stats("success", attr, path)
+        except BaseException as e:
+            ls_failed.append((attr, path, e))
+            update_stats("failed", attr, path)
+
     if share_code := args.share_code:
         id = share_get_id(client, share_code, value=args.value)
         attr = share_get_attr(client, share_code, id=id)
-        attr["path"] = share_get_path(client, share_code, id=id, escape=escape)
     else:
         id = get_id(client, value=args.value)
         attr = get_attr(client, id)
     target_dir = args.target_dir
     if attr["is_dir"]:
         parent_id = attr["parent_id"]
-        if args.with_root:
+        path_index = 1
+        if args.full_path:
+            pass
+        elif args.with_root:
             if parent_id:
-                path_index = len(get_path(client, parent_id, escape=escape)) + 1
-            elif id:
-                path_index = len(attr["name"]) + 2
-            else:
-                path_index = 1
+                if share_code:
+                    path = share_get_path(client, share_code, id=parent_id, escape=escape)
+                else:
+                    path = get_path(client, parent_id, escape=escape)
+                path_index = len(path) + 1
         elif parent_id:
-            path_index = len(get_path(client, id)) + 1
-        else:
-            path_index = 1
+            if share_code:
+                path = share_get_path(client, share_code, id=id, escape=escape)
+            else:
+                path = get_path(client, id, escape=escape)
+            path_index = len(path) + 1
+        elif id:
+            path_index = len(escape(attr["name"])) + 2
         if share_code:
-            it = share_iter_files(
+            attrs = share_iter_files(
                 client, 
                 share_code, 
                 cid=id, 
@@ -656,18 +769,96 @@ def download(client: P115Client, argv: str | list[str]):
                 escape=escape, 
             )
         else:
-            it = iter_files_skim(client, id, with_path=True, escape=escape)
-        with ThreadPoolExecutor(args.max_workers) as executor:
-            for attr in it:
-                executor.submit(
-                    download_file, 
-                    attr, 
-                    joinpath(target_dir, attr["path"][path_index:]), 
-                )
+            attrs = iter_files_skim(client, id, with_path=True, escape=escape)
+        it: Iterable[tuple[dict, str]] = ((attr, joinpath(target_dir, attr["path"][path_index:])) for attr in attrs)
     else:
-        download_file(attr, joinpath(target_dir, escape(attr["name"])))
+        if args.full_path:
+            if share_code:
+                path = share_get_path(client, share_code, id=id, escape=escape)
+            else:
+                path = get_path(client, id, escape=escape)
+            path = joinpath(target_dir, path[1:])
+        else:
+            path = joinpath(target_dir, escape(attr["name"]))
+        it = (attr, path),
+
+    max_workers = args.max_workers
+    if max_workers < 0:
+        max_workers = 0
+    closed = False
+    executor: None | ThreadPoolExecutor = None
+    if no_progress:
+        try:
+            if max_workers >= 0:
+                executor = ThreadPoolExecutor(args.max_workers)
+                with executor:
+                    submit = executor.submit
+                    for attr, path in it:
+                        submit(download_file, attr, path)
+            else:
+                for attr, path in it:
+                    download_file(attr, path)
+            stats["is_completed"] = True
+        finally:
+            if executor:
+                executor.shutdown(wait=False, cancel_futures=True)
+            closed = True
+            stats["elapsed"] = str(datetime.now() - start_time)
+            print(f"📊 \x1b[1;36mstatistics\x1b[0m", json_dumps(stats))
+    else:
+        with Progress(
+            SpinnerColumn(), 
+            *Progress.get_default_columns(), 
+            TimeElapsedColumn(), 
+            MofNCompleteColumn(), 
+            TransferSpeedColumn(), 
+            FileSizeColumn(), 
+        ) as progress:
+            console_print = progress.console.print
+            update_stats_desc = cycle_text(
+                ("...", "..", ".", ".."), 
+                prefix="📊 [cyan bold]statistics[/] ", 
+                min_length=55, 
+                interval=0.1, 
+            ).__next__
+            statistics_bar = progress.add_task(update_stats_desc(), total=0)
+            try:
+                if max_workers >= 0:
+                    executor = ThreadPoolExecutor(args.max_workers)
+                    with executor:
+                        submit = executor.submit
+                        for attr, path in it:
+                            submit(download_file, attr, path)
+                else:
+                    for attr, path in it:
+                        download_file(attr, path)
+                stats["is_completed"] = True
+            finally:
+                if executor:
+                    executor.shutdown(wait=False, cancel_futures=True)
+                closed = True
+                progress.remove_task(statistics_bar)
+                stats["elapsed"] = str(datetime.now() - start_time)
+                console_print(f"📊 [cyan bold]statistics[/]", js_hl(json_dumps(stats)))
+
+    if ls_failed:
+        with Console() as console:
+            table = Table(title="失败任务列表")
+            table.add_column("序号", justify="right", style="magenta")
+            table.add_column("文件ID", justify="right", style="cyan")
+            table.add_column("本地路径", style="blue")
+            table.add_column("报错异常")
+            for i, (attr, path, e) in enumerate(ls_failed, 1):
+                table.add_row(str(i), str(attr["id"]), path, py_hl(repr(e)))
+            console.print(table)
 
 
+# TODO: 允许筛选想要上传的文件
+# TODO: 允许忽略掉某些文件
+# TODO: 上传时，如果不需要断点续传，则不罗列远程目录树
+# TODO: 上传时允许指定数据库，以便下次继续
+# TODO: 如果本地的文件较少，确定远程文件时，可以用 open 接口
+# TODO: 对于超过 115 GB 的文件直接跳过？ 1. 非vip是5G，2.vip是115G
 def upload(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser("上传文件或目录")
     parser.add_argument("value", nargs="?", default="", help="本地目录的路径")
@@ -713,9 +904,62 @@ def listshare(client: P115Client, argv: str | list[str]):
                     style = "32"
                 case 4:
                     style = "2"
+                case 6:
+                    style = "31"
                 case _:
                     style = "35"
             print(f"[\x1b[1m{str(i).rjust(length)}\x1b[0m] \x1b[31m{info["share_code"]}\x1b[0m \x1b[1;4;{style}m{info["share_title"]}\x1b[0m", flush=True)
+
+
+def listdevice(client: P115Client, argv: str | list[str]):
+    parser = ArgumentParser(prog="罗列登录设备（登录时间为空的就是未登录）")
+
+    if isinstance(argv, str):
+        argv = shlex_split(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return
+
+    from rich.console import Console
+    from rich.table import Table
+
+    with Console() as console:
+        table = Table()
+        table.add_column("No.", justify="right", style="cyan", no_wrap=True)
+        table.add_column("ssoent", style="magenta")
+        table.add_column("app", style="yellow")
+        table.add_column("name", style="green")
+        table.add_column("login time", justify="right", style="blue")
+
+        seen = set()
+        i = 0
+        for i, info in enumerate(client.login_devices()["data"]["list"], i+1):
+            style = "bold blink" if info["is_current"] else None
+            table.add_row(
+                str(i), 
+                info["ssoent"], 
+                SSOENT_TO_APP.get(info["ssoent"], info["icon"]), 
+                info["name"], 
+                str(datetime.fromtimestamp(info["utime"])), 
+                style=style, 
+            )
+            seen.add(info["ssoent"])
+        if remains := SSOENT_TO_APP.keys() - seen:
+            for i, ssoent in enumerate(remains, i+1):
+                app = SSOENT_TO_APP[ssoent]
+                if app not in AVAILABLE_APPS:
+                    continue
+                table.add_row(
+                    str(i), 
+                    ssoent, 
+                    app, 
+                    AVAILABLE_APPS[app], 
+                    style="dim", 
+                )
+                seen.add(info["ssoent"])
+
+        console.print(table)
 
 
 if "TERMUX_VERSION" in environ:
@@ -1106,4 +1350,3 @@ elif system() == "Windows":
 
     __all__.extend(("play_video", "play_music", "play"))
 
-# TODO: 增加 %download, %upload，上传和下载允许指定数据库，以便下次继续，下载时，即使被和谐也能成功

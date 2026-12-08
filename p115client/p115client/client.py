@@ -1931,7 +1931,7 @@ class ClientRequestMixin:
             ``app="web"`` 时往往需要提交验证码，此时会响应信息 "短信验证次数超过限制"。
             如果响应信息 "已开启两步验证登录！"，则说明需要短信验证。
 
-        :param app: 扫二维码后绑定的 ``app`` （或者叫 `device`）
+        :param app: 扫二维码后绑定的 ``app`` （或者叫 ``device``）
         :param account: 账号或手机号
         :param password: 密码
         :param device_id: 设备 id，``app="web"`` 时不用传
@@ -2035,9 +2035,9 @@ class ClientRequestMixin:
         """二维码扫码登录
 
         .. hint::
-            仅获取响应，如果需要更新此 ``client`` 的 `cookies`，请直接用 ``login`` 方法
+            仅获取响应，如果需要更新此 ``client`` 的 ``cookies``，请直接用 ``login`` 方法
 
-        :param app: 扫二维码后绑定的 ``app`` （或者叫 `device`）
+        :param app: 扫二维码后绑定的 ``app`` （或者叫 ``device``）
         :param console_qrcode: 在命令行输出二维码，否则在浏览器中打开
         :param base_url: 接口的基地址
         :param async_: 是否异步
@@ -2066,43 +2066,47 @@ class ClientRequestMixin:
         +-------+----------+------------+----------------------+
         | 02    | D1       | ios        | 115生活_苹果端       |
         +-------+----------+------------+----------------------+
-        | 03    | D2       | bios       | 未知: ios            |
+        | --    | D2       | bios       | 未知: ios            |
         +-------+----------+------------+----------------------+
-        | 04    | D3       | 115ios     | 115_苹果端           |
+        | 03    | D3       | 115ios     | 115_苹果端           |
         +-------+----------+------------+----------------------+
-        | 05    | F1       | android    | 115生活_安卓端       |
+        | 04    | F1       | android    | 115生活_安卓端       |
         +-------+----------+------------+----------------------+
-        | 06    | F2       | bandroid   | 未知: android        |
+        | --    | F2       | bandroid   | 未知: android        |
         +-------+----------+------------+----------------------+
-        | 07    | F3       | 115android | 115_安卓端           |
+        | 05    | F3       | 115android | 115_安卓端           |
         +-------+----------+------------+----------------------+
-        | 08    | H1       | ipad       | 115生活_苹果平板端   |
+        | 06    | H1       | ipad       | 115生活_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 09    | H2       | bipad      | 未知: ipad           |
+        | --    | H2       | bipad      | 未知: ipad           |
         +-------+----------+------------+----------------------+
-        | 10    | H3       | 115ipad    | 115_苹果平板端       |
+        | 07    | H3       | 115ipad    | 115_苹果平板端       |
         +-------+----------+------------+----------------------+
-        | 11    | I1       | tv         | 115生活_安卓电视端   |
+        | 08    | I1       | tv         | 115生活_安卓电视端   |
         +-------+----------+------------+----------------------+
-        | 12    | I2       | apple_tv   | 115生活_苹果电视端   |
+        | 09    | I2       | apple_tv   | 115生活_苹果电视端   |
         +-------+----------+------------+----------------------+
-        | 13    | M1       | qandriod   | 115管理_安卓端       |
+        | 10    | M1       | qandriod   | 115管理_安卓端       |
         +-------+----------+------------+----------------------+
-        | 14    | N1       | qios       | 115管理_苹果端       |
+        | 11    | N1       | qios       | 115管理_苹果端       |
         +-------+----------+------------+----------------------+
-        | 15    | O1       | qipad      | 115管理_苹果平板端   |
+        | 12    | O1       | qipad      | 115管理_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 16    | P1       | os_windows | 115生活_Windows端    |
+        | 13    | P1       | os_windows | 115生活_Windows端    |
         +-------+----------+------------+----------------------+
-        | 17    | P2       | os_mac     | 115生活_macOS端      |
+        | 14    | P2       | os_mac     | 115生活_macOS端      |
         +-------+----------+------------+----------------------+
-        | 18    | P3       | os_linux   | 115生活_Linux端      |
+        | 15    | P3       | os_linux   | 115生活_Linux端      |
         +-------+----------+------------+----------------------+
-        | 19    | R1       | wechatmini | 115生活_微信小程序端 |
+        | 16    | P7       | os_harmony | 115生活_鸿蒙电脑端   |
         +-------+----------+------------+----------------------+
-        | 20    | R2       | alipaymini | 115生活_支付宝小程序 |
+        | 17    | R1       | wechatmini | 115生活_微信小程序端 |
         +-------+----------+------------+----------------------+
-        | 21    | S1       | harmony    | 115_鸿蒙端           |
+        | 18    | R2       | alipaymini | 115生活_支付宝小程序 |
+        +-------+----------+------------+----------------------+
+        | 19    | S1       | harmony    | 115_鸿蒙端           |
+        +-------+----------+------------+----------------------+
+        | 20    | S2       | qharmony   | 115管理_鸿蒙端       |
         +-------+----------+------------+----------------------+
         """
         def gen_step():
@@ -3145,7 +3149,7 @@ class P115OpenClient(ClientRequestMixin):
         POST https://proapi.115.com/open/ufile/downurl
 
         .. hint::
-            相当于 `P115Client.download_url_app(app="chrome")`
+            相当于 ``P115Client.download_url_app(app="chrome")``
 
         .. admonition:: Reference
 
@@ -3371,7 +3375,7 @@ class P115OpenClient(ClientRequestMixin):
                 - "user_etime": 事件时间（无效，效果相当于 "user_utime"）
                 - "user_utime": 修改时间
                 - "user_ptime": 创建时间（无效，效果相当于 "user_utime"）
-                - "user_otime": 上一次打开时间（无效，效果相当于 "user_utime"）
+                - "user_otime": 上一次打开时间
 
             - qid: int = <default>
             - r_all: 0 | 1 = <default>
@@ -3410,6 +3414,8 @@ class P115OpenClient(ClientRequestMixin):
             "aid": 1, "count_folders": 1, "limit": 32, "offset": 0, 
             "record_open_time": 1, "show_dir": 1, "cid": 0, **payload, 
         }
+        if payload.get("o") == "user_otime":
+            payload.setdefault("custom_order", "")
         if payload.keys() & frozenset(("asc", "fc_mix", "o")):
             payload.setdefault("custom_order", 2)
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
@@ -3677,9 +3683,12 @@ class P115OpenClient(ClientRequestMixin):
         GET https://proapi.115.com/open/ufile/search
 
         .. attention::
-            最多只能取回前 10,000 条数据，也就是 `limit + offset <= 10_000`，不过可以一次性取完
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
 
-            不过就算正确设置了 ``limit`` 和 `offset`，并且总数据量大于 `limit + offset`，可能也不足 `limit`，这应该是 bug，也就是说，就算数据总量足够你也取不到足量
+        .. attention::
+            最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
+
+            不过就算正确设置了 ``limit`` 和 ``offset``，并且总数据量大于 ``limit + offset``，可能也不足 ``limit``，这应该是 bug，也就是说，就算数据总量足够你也取不到足量
 
             它返回数据中的 ``count`` 字段的值表示总数据量（即使你只能取前 10,000 条），往往并不准确，最多能当作一个可参考的估计值
 
@@ -3860,7 +3869,7 @@ class P115OpenClient(ClientRequestMixin):
             https://www.yuque.com/115yun/open/hqglxv3cedi3p9dz
 
         .. hint::
-            需切换音轨时，在请求返回的播放地址中增加请求参数 `&audio_track=${index}`，值就是接口响应中 ``multitrack_list`` 中某个成员的索引，从 0 开始计数
+            需切换音轨时，在请求返回的播放地址中增加请求参数 ``&audio_track=${index}``，值就是接口响应中 ``multitrack_list`` 中某个成员的索引，从 0 开始计数
 
         .. note::
             只支持视频，不然则会报错。取得的 m3u8 不锁 "user-agent" 且可无限次打开；取得的下载链接虽锁 "user-agent" 但可无限次打开
@@ -4532,7 +4541,7 @@ class P115OpenClient(ClientRequestMixin):
 
         .. note::
             - 文件大小 和 sha1 是必需的，只有 sha1 是没用的。
-            - 如果文件大于等于 1 MB (1048576 B)，就需要 2 次检验一个范围哈希，就必须提供 `read_range_bytes_or_hash`
+            - 如果文件大于等于 1 MB (1048576 B)，就需要 2 次检验一个范围哈希，就必须提供 ``read_range_bytes_or_hash``
 
         :param filename: 文件名
         :param filesha1: 文件的 sha1
@@ -4541,7 +4550,7 @@ class P115OpenClient(ClientRequestMixin):
         :param read_range_bytes_or_hash: 调用以获取 2 次验证的数据或计算 sha1，接受一个数据范围，格式符合:
             `HTTP Range Requests <https://developer.mozilla.org/en-US/docs/Web/HTTP/Range_requests>`_，
             返回值如果是 str，则视为计算好的 sha1，如果为 Buffer，则视为数据（之后会被计算 sha1）
-        :param pid: 上传文件到此目录的 id，或者指定的 target（格式为 f"U_{aid}_{pid}" 或 f"S_{share_id}_{pid}"，但若 `aid != 1`，则会报参数错误）
+        :param pid: 上传文件到此目录的 id，或者指定的 target（格式为 f"U_{aid}_{pid}" 或 f"S_{share_id}_{pid}"，但若 ``aid != 1``，则会报参数错误）
         :param async_: 是否异步
         :param request_kwargs: 其余请求参数
 
@@ -4662,8 +4671,18 @@ class P115OpenClient(ClientRequestMixin):
         .. caution::
             ``partsize > 0`` 时，不要把 ``partsize`` 设置得太小，起码得 10 MB (10485760) 以上
 
-        :param file: 待上传的文件
-        :param pid: 上传文件到此目录的 id 或 pickcode，或者指定的 target（格式为 f"U_{aid}_{pid}" 或 f"S_{share_id}_{pid}"，但若 `aid != 1`，则会报参数错误）
+        .. caution::
+            不支持 ``Iterable[Buffer]`` 和 ``AsyncIterable[Buffer]``，因为文件可能二次验证，需要随机读取文件的一部分，请自行封装成带缓存的 ``filewrap.SupportsRead`` 或者写入临时文件
+
+        :param file: 待上传的数据、文件、路径、链接
+
+            - ``collections.abc.Buffer``: 二进制数据
+            - ``str``: 文件路径或 HTTP 链接
+            - ``os.PathLike``: 文件路径
+            - ``yarl.URL | http_request.SupportsGeturl``: HTTP 链接
+            - ``filewrap.SupportsRead``: 可读的二进制文件对象
+
+        :param pid: 上传文件到此目录的 id 或 pickcode，或者指定的 target（格式为 f"U_{aid}_{pid}" 或 f"S_{share_id}_{pid}"，但若 ``aid != 1``，则会报参数错误）
         :param share_id: 共享 id
         :param filename: 文件名，如果为空，则会自动确定
         :param filesha1: 文件的 sha1，如果为空，则会自动确定
@@ -4876,11 +4895,11 @@ class P115Client(P115OpenClient):
 
         - 如果是 None，则会要求人工扫二维码登录
         - 如果是 str，则要求是格式正确的 cookies 字符串，例如 "UID=...; CID=...; KID=...; SEID=..."
-        - 如果是 bytes 或 os.PathLike，则视为路径，当更新 cookies 时，也会往此路径写入文件，格式要求同上面的 `str`
+        - 如果是 bytes 或 os.PathLike，则视为路径，当更新 cookies 时，也会往此路径写入文件，格式要求同上面的 ``str``
         - 如果是 collections.abc.Mapping，则是一堆 cookie 的名称到值的映射
         - 如果是 collections.abc.Iterable，则其中每一条都视为单个 cookie
 
-    :param app: 重新登录时人工扫二维码后绑定的 ``app`` （或者叫 `device`），如果不指定，则根据 cookies 的 UID 字段来确定，如果不能确定，则用 "qandroid"
+    :param app: 重新登录时人工扫二维码后绑定的 ``app`` （或者叫 ``device``），如果不指定，则根据 cookies 的 UID 字段来确定，如果不能确定，则用 "qandroid"
     :param app_id: 授权的 open 应用的 AppID
     :param console_qrcode: 在命令行输出二维码，否则在浏览器中打开
 
@@ -4905,43 +4924,47 @@ class P115Client(P115OpenClient):
     +-------+----------+------------+----------------------+
     | 02    | D1       | ios        | 115生活_苹果端       |
     +-------+----------+------------+----------------------+
-    | 03    | D2       | bios       | 未知: ios            |
+    | --    | D2       | bios       | 未知: ios            |
     +-------+----------+------------+----------------------+
-    | 04    | D3       | 115ios     | 115_苹果端           |
+    | 03    | D3       | 115ios     | 115_苹果端           |
     +-------+----------+------------+----------------------+
-    | 05    | F1       | android    | 115生活_安卓端       |
+    | 04    | F1       | android    | 115生活_安卓端       |
     +-------+----------+------------+----------------------+
-    | 06    | F2       | bandroid   | 未知: android        |
+    | --    | F2       | bandroid   | 未知: android        |
     +-------+----------+------------+----------------------+
-    | 07    | F3       | 115android | 115_安卓端           |
+    | 05    | F3       | 115android | 115_安卓端           |
     +-------+----------+------------+----------------------+
-    | 08    | H1       | ipad       | 115生活_苹果平板端   |
+    | 06    | H1       | ipad       | 115生活_苹果平板端   |
     +-------+----------+------------+----------------------+
-    | 09    | H2       | bipad      | 未知: ipad           |
+    | --    | H2       | bipad      | 未知: ipad           |
     +-------+----------+------------+----------------------+
-    | 10    | H3       | 115ipad    | 115_苹果平板端       |
+    | 07    | H3       | 115ipad    | 115_苹果平板端       |
     +-------+----------+------------+----------------------+
-    | 11    | I1       | tv         | 115生活_安卓电视端   |
+    | 08    | I1       | tv         | 115生活_安卓电视端   |
     +-------+----------+------------+----------------------+
-    | 12    | I2       | apple_tv   | 115生活_苹果电视端   |
+    | 09    | I2       | apple_tv   | 115生活_苹果电视端   |
     +-------+----------+------------+----------------------+
-    | 13    | M1       | qandriod   | 115管理_安卓端       |
+    | 10    | M1       | qandriod   | 115管理_安卓端       |
     +-------+----------+------------+----------------------+
-    | 14    | N1       | qios       | 115管理_苹果端       |
+    | 11    | N1       | qios       | 115管理_苹果端       |
     +-------+----------+------------+----------------------+
-    | 15    | O1       | qipad      | 115管理_苹果平板端   |
+    | 12    | O1       | qipad      | 115管理_苹果平板端   |
     +-------+----------+------------+----------------------+
-    | 16    | P1       | os_windows | 115生活_Windows端    |
+    | 13    | P1       | os_windows | 115生活_Windows端    |
     +-------+----------+------------+----------------------+
-    | 17    | P2       | os_mac     | 115生活_macOS端      |
+    | 14    | P2       | os_mac     | 115生活_macOS端      |
     +-------+----------+------------+----------------------+
-    | 18    | P3       | os_linux   | 115生活_Linux端      |
+    | 15    | P3       | os_linux   | 115生活_Linux端      |
     +-------+----------+------------+----------------------+
-    | 19    | R1       | wechatmini | 115生活_微信小程序端 |
+    | 16    | P7       | os_harmony | 115生活_鸿蒙电脑端   |
     +-------+----------+------------+----------------------+
-    | 20    | R2       | alipaymini | 115生活_支付宝小程序 |
+    | 17    | R1       | wechatmini | 115生活_微信小程序端 |
     +-------+----------+------------+----------------------+
-    | 21    | S1       | harmony    | 115_鸿蒙端           |
+    | 18    | R2       | alipaymini | 115生活_支付宝小程序 |
+    +-------+----------+------------+----------------------+
+    | 19    | S1       | harmony    | 115_鸿蒙端           |
+    +-------+----------+------------+----------------------+
+    | 20    | S2       | qharmony   | 115管理_鸿蒙端       |
     +-------+----------+------------+----------------------+
     """
     def __init__(
@@ -5088,7 +5111,7 @@ class P115Client(P115OpenClient):
     ) -> Self | Coroutine[Any, Any, Self]:
         """扫码二维码登录，如果已登录则忽略
 
-        :param app: 扫二维码后绑定的 ``app`` （或者叫 `device`），如果不指定，则根据 cookies 的 UID 字段来确定，如果不能确定，则用 "qandroid"
+        :param app: 扫二维码后绑定的 ``app`` （或者叫 ``device``），如果不指定，则根据 cookies 的 UID 字段来确定，如果不能确定，则用 "qandroid"
         :param console_qrcode: 在命令行输出二维码，否则在浏览器中打开
         :param async_: 是否异步
         :param request_kwargs: 其余请求参数
@@ -5116,43 +5139,47 @@ class P115Client(P115OpenClient):
         +-------+----------+------------+----------------------+
         | 02    | D1       | ios        | 115生活_苹果端       |
         +-------+----------+------------+----------------------+
-        | 03    | D2       | bios       | 未知: ios            |
+        | --    | D2       | bios       | 未知: ios            |
         +-------+----------+------------+----------------------+
-        | 04    | D3       | 115ios     | 115_苹果端           |
+        | 03    | D3       | 115ios     | 115_苹果端           |
         +-------+----------+------------+----------------------+
-        | 05    | F1       | android    | 115生活_安卓端       |
+        | 04    | F1       | android    | 115生活_安卓端       |
         +-------+----------+------------+----------------------+
-        | 06    | F2       | bandroid   | 未知: android        |
+        | --    | F2       | bandroid   | 未知: android        |
         +-------+----------+------------+----------------------+
-        | 07    | F3       | 115android | 115_安卓端           |
+        | 05    | F3       | 115android | 115_安卓端           |
         +-------+----------+------------+----------------------+
-        | 08    | H1       | ipad       | 115生活_苹果平板端   |
+        | 06    | H1       | ipad       | 115生活_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 09    | H2       | bipad      | 未知: ipad           |
+        | --    | H2       | bipad      | 未知: ipad           |
         +-------+----------+------------+----------------------+
-        | 10    | H3       | 115ipad    | 115_苹果平板端       |
+        | 07    | H3       | 115ipad    | 115_苹果平板端       |
         +-------+----------+------------+----------------------+
-        | 11    | I1       | tv         | 115生活_安卓电视端   |
+        | 08    | I1       | tv         | 115生活_安卓电视端   |
         +-------+----------+------------+----------------------+
-        | 12    | I2       | apple_tv   | 115生活_苹果电视端   |
+        | 09    | I2       | apple_tv   | 115生活_苹果电视端   |
         +-------+----------+------------+----------------------+
-        | 13    | M1       | qandriod   | 115管理_安卓端       |
+        | 10    | M1       | qandriod   | 115管理_安卓端       |
         +-------+----------+------------+----------------------+
-        | 14    | N1       | qios       | 115管理_苹果端       |
+        | 11    | N1       | qios       | 115管理_苹果端       |
         +-------+----------+------------+----------------------+
-        | 15    | O1       | qipad      | 115管理_苹果平板端   |
+        | 12    | O1       | qipad      | 115管理_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 16    | P1       | os_windows | 115生活_Windows端    |
+        | 13    | P1       | os_windows | 115生活_Windows端    |
         +-------+----------+------------+----------------------+
-        | 17    | P2       | os_mac     | 115生活_macOS端      |
+        | 14    | P2       | os_mac     | 115生活_macOS端      |
         +-------+----------+------------+----------------------+
-        | 18    | P3       | os_linux   | 115生活_Linux端      |
+        | 15    | P3       | os_linux   | 115生活_Linux端      |
         +-------+----------+------------+----------------------+
-        | 19    | R1       | wechatmini | 115生活_微信小程序端 |
+        | 16    | P7       | os_harmony | 115生活_鸿蒙电脑端   |
         +-------+----------+------------+----------------------+
-        | 20    | R2       | alipaymini | 115生活_支付宝小程序 |
+        | 17    | R1       | wechatmini | 115生活_微信小程序端 |
         +-------+----------+------------+----------------------+
-        | 21    | S1       | harmony    | 115_鸿蒙端           |
+        | 18    | R2       | alipaymini | 115生活_支付宝小程序 |
+        +-------+----------+------------+----------------------+
+        | 19    | S1       | harmony    | 115_鸿蒙端           |
+        +-------+----------+------------+----------------------+
+        | 20    | S2       | qharmony   | 115管理_鸿蒙端       |
         +-------+----------+------------+----------------------+
         """
         def gen_step():
@@ -5216,7 +5243,7 @@ class P115Client(P115OpenClient):
     ) -> dict | Coroutine[Any, Any, dict]:
         """执行一次自动扫登录二维码，然后绑定到指定设备
 
-        :param app: 绑定的 ``app`` （或者叫 `device`），如果为 None 或 ""，则和当前 client 的登录设备相同
+        :param app: 绑定的 ``app`` （或者叫 ``device``），如果为 None 或 ""，则和当前 client 的登录设备相同
         :param async_: 是否异步
         :param request_kwargs: 其余请求参数
 
@@ -5243,43 +5270,47 @@ class P115Client(P115OpenClient):
         +-------+----------+------------+----------------------+
         | 02    | D1       | ios        | 115生活_苹果端       |
         +-------+----------+------------+----------------------+
-        | 03    | D2       | bios       | 未知: ios            |
+        | --    | D2       | bios       | 未知: ios            |
         +-------+----------+------------+----------------------+
-        | 04    | D3       | 115ios     | 115_苹果端           |
+        | 03    | D3       | 115ios     | 115_苹果端           |
         +-------+----------+------------+----------------------+
-        | 05    | F1       | android    | 115生活_安卓端       |
+        | 04    | F1       | android    | 115生活_安卓端       |
         +-------+----------+------------+----------------------+
-        | 06    | F2       | bandroid   | 未知: android        |
+        | --    | F2       | bandroid   | 未知: android        |
         +-------+----------+------------+----------------------+
-        | 07    | F3       | 115android | 115_安卓端           |
+        | 05    | F3       | 115android | 115_安卓端           |
         +-------+----------+------------+----------------------+
-        | 08    | H1       | ipad       | 115生活_苹果平板端   |
+        | 06    | H1       | ipad       | 115生活_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 09    | H2       | bipad      | 未知: ipad           |
+        | --    | H2       | bipad      | 未知: ipad           |
         +-------+----------+------------+----------------------+
-        | 10    | H3       | 115ipad    | 115_苹果平板端       |
+        | 07    | H3       | 115ipad    | 115_苹果平板端       |
         +-------+----------+------------+----------------------+
-        | 11    | I1       | tv         | 115生活_安卓电视端   |
+        | 08    | I1       | tv         | 115生活_安卓电视端   |
         +-------+----------+------------+----------------------+
-        | 12    | I2       | apple_tv   | 115生活_苹果电视端   |
+        | 09    | I2       | apple_tv   | 115生活_苹果电视端   |
         +-------+----------+------------+----------------------+
-        | 13    | M1       | qandriod   | 115管理_安卓端       |
+        | 10    | M1       | qandriod   | 115管理_安卓端       |
         +-------+----------+------------+----------------------+
-        | 14    | N1       | qios       | 115管理_苹果端       |
+        | 11    | N1       | qios       | 115管理_苹果端       |
         +-------+----------+------------+----------------------+
-        | 15    | O1       | qipad      | 115管理_苹果平板端   |
+        | 12    | O1       | qipad      | 115管理_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 16    | P1       | os_windows | 115生活_Windows端    |
+        | 13    | P1       | os_windows | 115生活_Windows端    |
         +-------+----------+------------+----------------------+
-        | 17    | P2       | os_mac     | 115生活_macOS端      |
+        | 14    | P2       | os_mac     | 115生活_macOS端      |
         +-------+----------+------------+----------------------+
-        | 18    | P3       | os_linux   | 115生活_Linux端      |
+        | 15    | P3       | os_linux   | 115生活_Linux端      |
         +-------+----------+------------+----------------------+
-        | 19    | R1       | wechatmini | 115生活_微信小程序端 |
+        | 16    | P7       | os_harmony | 115生活_鸿蒙电脑端   |
         +-------+----------+------------+----------------------+
-        | 20    | R2       | alipaymini | 115生活_支付宝小程序 |
+        | 17    | R1       | wechatmini | 115生活_微信小程序端 |
         +-------+----------+------------+----------------------+
-        | 21    | S1       | harmony    | 115_鸿蒙端           |
+        | 18    | R2       | alipaymini | 115生活_支付宝小程序 |
+        +-------+----------+------------+----------------------+
+        | 19    | S1       | harmony    | 115_鸿蒙端           |
+        +-------+----------+------------+----------------------+
+        | 20    | S2       | qharmony   | 115管理_鸿蒙端       |
         +-------+----------+------------+----------------------+
         """
         def gen_step():
@@ -5516,7 +5547,7 @@ class P115Client(P115OpenClient):
         :param replace: 替换某个 ``P115Client`` 对象的 cookie
 
             - 如果为 ``P115Client``, 则更新到此对象
-            - 如果为 True，则更新到 `self`
+            - 如果为 True，则更新到 ``self``
             - 如果为 False，否则返回新的 ``P115Client`` 对象
 
         :param show_warning: 是否显示提示信息
@@ -5546,43 +5577,47 @@ class P115Client(P115OpenClient):
         +-------+----------+------------+----------------------+
         | 02    | D1       | ios        | 115生活_苹果端       |
         +-------+----------+------------+----------------------+
-        | 03    | D2       | bios       | 未知: ios            |
+        | --    | D2       | bios       | 未知: ios            |
         +-------+----------+------------+----------------------+
-        | 04    | D3       | 115ios     | 115_苹果端           |
+        | 03    | D3       | 115ios     | 115_苹果端           |
         +-------+----------+------------+----------------------+
-        | 05    | F1       | android    | 115生活_安卓端       |
+        | 04    | F1       | android    | 115生活_安卓端       |
         +-------+----------+------------+----------------------+
-        | 06    | F2       | bandroid   | 未知: android        |
+        | --    | F2       | bandroid   | 未知: android        |
         +-------+----------+------------+----------------------+
-        | 07    | F3       | 115android | 115_安卓端           |
+        | 05    | F3       | 115android | 115_安卓端           |
         +-------+----------+------------+----------------------+
-        | 08    | H1       | ipad       | 115生活_苹果平板端   |
+        | 06    | H1       | ipad       | 115生活_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 09    | H2       | bipad      | 未知: ipad           |
+        | --    | H2       | bipad      | 未知: ipad           |
         +-------+----------+------------+----------------------+
-        | 10    | H3       | 115ipad    | 115_苹果平板端       |
+        | 07    | H3       | 115ipad    | 115_苹果平板端       |
         +-------+----------+------------+----------------------+
-        | 11    | I1       | tv         | 115生活_安卓电视端   |
+        | 08    | I1       | tv         | 115生活_安卓电视端   |
         +-------+----------+------------+----------------------+
-        | 12    | I2       | apple_tv   | 115生活_苹果电视端   |
+        | 09    | I2       | apple_tv   | 115生活_苹果电视端   |
         +-------+----------+------------+----------------------+
-        | 13    | M1       | qandriod   | 115管理_安卓端       |
+        | 10    | M1       | qandriod   | 115管理_安卓端       |
         +-------+----------+------------+----------------------+
-        | 14    | N1       | qios       | 115管理_苹果端       |
+        | 11    | N1       | qios       | 115管理_苹果端       |
         +-------+----------+------------+----------------------+
-        | 15    | O1       | qipad      | 115管理_苹果平板端   |
+        | 12    | O1       | qipad      | 115管理_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 16    | P1       | os_windows | 115生活_Windows端    |
+        | 13    | P1       | os_windows | 115生活_Windows端    |
         +-------+----------+------------+----------------------+
-        | 17    | P2       | os_mac     | 115生活_macOS端      |
+        | 14    | P2       | os_mac     | 115生活_macOS端      |
         +-------+----------+------------+----------------------+
-        | 18    | P3       | os_linux   | 115生活_Linux端      |
+        | 15    | P3       | os_linux   | 115生活_Linux端      |
         +-------+----------+------------+----------------------+
-        | 19    | R1       | wechatmini | 115生活_微信小程序端 |
+        | 16    | P7       | os_harmony | 115生活_鸿蒙电脑端   |
         +-------+----------+------------+----------------------+
-        | 20    | R2       | alipaymini | 115生活_支付宝小程序 |
+        | 17    | R1       | wechatmini | 115生活_微信小程序端 |
         +-------+----------+------------+----------------------+
-        | 21    | S1       | harmony    | 115_鸿蒙端           |
+        | 18    | R2       | alipaymini | 115生活_支付宝小程序 |
+        +-------+----------+------------+----------------------+
+        | 19    | S1       | harmony    | 115_鸿蒙端           |
+        +-------+----------+------------+----------------------+
+        | 20    | S2       | qharmony   | 115管理_鸿蒙端       |
         +-------+----------+------------+----------------------+
         """
         def gen_step():
@@ -5651,10 +5686,10 @@ class P115Client(P115OpenClient):
             同一个开放应用 id，最多同时有 3 个登入，如果有新的登录，则自动踢掉较早的那一个
 
         :param app_id: AppID
-        :param replace: 替换某个 client 对象的 ``access_token`` 和 `refresh_token`
+        :param replace: 替换某个 client 对象的 ``access_token`` 和 ``refresh_token``
 
             - 如果为 ``P115Client``, 则更新到此对象
-            - 如果为 True，则更新到 `self`
+            - 如果为 True，则更新到 ``self``
             - 如果为 False，否则返回新的 ``P115Client`` 对象
 
         :param show_warning: 是否显示提示信息
@@ -5758,43 +5793,47 @@ class P115Client(P115OpenClient):
         +-------+----------+------------+----------------------+
         | 02    | D1       | ios        | 115生活_苹果端       |
         +-------+----------+------------+----------------------+
-        | 03    | D2       | bios       | 未知: ios            |
+        | --    | D2       | bios       | 未知: ios            |
         +-------+----------+------------+----------------------+
-        | 04    | D3       | 115ios     | 115_苹果端           |
+        | 03    | D3       | 115ios     | 115_苹果端           |
         +-------+----------+------------+----------------------+
-        | 05    | F1       | android    | 115生活_安卓端       |
+        | 04    | F1       | android    | 115生活_安卓端       |
         +-------+----------+------------+----------------------+
-        | 06    | F2       | bandroid   | 未知: android        |
+        | --    | F2       | bandroid   | 未知: android        |
         +-------+----------+------------+----------------------+
-        | 07    | F3       | 115android | 115_安卓端           |
+        | 05    | F3       | 115android | 115_安卓端           |
         +-------+----------+------------+----------------------+
-        | 08    | H1       | ipad       | 115生活_苹果平板端   |
+        | 06    | H1       | ipad       | 115生活_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 09    | H2       | bipad      | 未知: ipad           |
+        | --    | H2       | bipad      | 未知: ipad           |
         +-------+----------+------------+----------------------+
-        | 10    | H3       | 115ipad    | 115_苹果平板端       |
+        | 07    | H3       | 115ipad    | 115_苹果平板端       |
         +-------+----------+------------+----------------------+
-        | 11    | I1       | tv         | 115生活_安卓电视端   |
+        | 08    | I1       | tv         | 115生活_安卓电视端   |
         +-------+----------+------------+----------------------+
-        | 12    | I2       | apple_tv   | 115生活_苹果电视端   |
+        | 09    | I2       | apple_tv   | 115生活_苹果电视端   |
         +-------+----------+------------+----------------------+
-        | 13    | M1       | qandriod   | 115管理_安卓端       |
+        | 10    | M1       | qandriod   | 115管理_安卓端       |
         +-------+----------+------------+----------------------+
-        | 14    | N1       | qios       | 115管理_苹果端       |
+        | 11    | N1       | qios       | 115管理_苹果端       |
         +-------+----------+------------+----------------------+
-        | 15    | O1       | qipad      | 115管理_苹果平板端   |
+        | 12    | O1       | qipad      | 115管理_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 16    | P1       | os_windows | 115生活_Windows端    |
+        | 13    | P1       | os_windows | 115生活_Windows端    |
         +-------+----------+------------+----------------------+
-        | 17    | P2       | os_mac     | 115生活_macOS端      |
+        | 14    | P2       | os_mac     | 115生活_macOS端      |
         +-------+----------+------------+----------------------+
-        | 18    | P3       | os_linux   | 115生活_Linux端      |
+        | 15    | P3       | os_linux   | 115生活_Linux端      |
         +-------+----------+------------+----------------------+
-        | 19    | R1       | wechatmini | 115生活_微信小程序端 |
+        | 16    | P7       | os_harmony | 115生活_鸿蒙电脑端   |
         +-------+----------+------------+----------------------+
-        | 20    | R2       | alipaymini | 115生活_支付宝小程序 |
+        | 17    | R1       | wechatmini | 115生活_微信小程序端 |
         +-------+----------+------------+----------------------+
-        | 21    | S1       | harmony    | 115_鸿蒙端           |
+        | 18    | R2       | alipaymini | 115生活_支付宝小程序 |
+        +-------+----------+------------+----------------------+
+        | 19    | S1       | harmony    | 115_鸿蒙端           |
+        +-------+----------+------------+----------------------+
+        | 20    | S2       | qharmony   | 115管理_鸿蒙端       |
         +-------+----------+------------+----------------------+
         """
         def gen_step():
@@ -9518,7 +9557,7 @@ class P115Client(P115OpenClient):
         async_: Literal[False, True] = False, 
         **request_kwargs, 
     ) -> dict | Coroutine[Any, Any, dict]:
-        """解压缩到某个目录，推荐直接用封装函数 `extract_file`
+        """解压缩到某个目录，推荐直接用封装函数 ``extract_file``
 
         POST https://webapi.115.com/files/add_extract_file
 
@@ -9576,7 +9615,7 @@ class P115Client(P115OpenClient):
         async_: Literal[False, True] = False, 
         **request_kwargs, 
     ) -> dict | Coroutine[Any, Any, dict]:
-        """解压缩到某个目录，推荐直接用封装函数 `extract_file`
+        """解压缩到某个目录，推荐直接用封装函数 ``extract_file``
 
         POST https://proapi.115.com/{app}/2.0/ufile/add_extract_file
 
@@ -10190,7 +10229,7 @@ class P115Client(P115OpenClient):
         async_: Literal[False, True] = False, 
         **request_kwargs, 
     ) -> dict | Coroutine[Any, Any, dict]:
-        """获取压缩文件的文件列表，推荐直接用封装函数 `extract_list`
+        """获取压缩文件的文件列表，推荐直接用封装函数 ``extract_list``
 
         GET https://webapi.115.com/files/extract_info
 
@@ -10243,7 +10282,7 @@ class P115Client(P115OpenClient):
         async_: Literal[False, True] = False, 
         **request_kwargs, 
     ) -> dict | Coroutine[Any, Any, dict]:
-        """获取压缩文件的文件列表，推荐直接用封装函数 `extract_list_app`
+        """获取压缩文件的文件列表，推荐直接用封装函数 ``extract_list_app``
 
         GET https://proapi.115.com/{app}/2.0/ufile/extract_info
 
@@ -10705,6 +10744,103 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_blank_document(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_blank_document(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_blank_document(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """新建空白 office 文件
+
+        POST https://webapi.115.com/files/blank_document
+
+        :payload:
+            - file_name: str      💡 文件名，不含后缀
+            - pid: int | str = 0  💡 目录 id，对应 parent_id
+            - type: 1 | 2 | 3 = 1 💡 1:Word文档(.docx) 2:Excel表格(.xlsx) 3:PPT文稿(.pptx)
+        """
+        api = complete_url("/files/blank_document", base_url=base_url)
+        if isinstance(payload, str):
+            payload = {"file_name": payload}
+        payload = {"pid": 0, "type": 1, **payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_by_sha1s_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_by_sha1s_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_by_sha1s_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """搜寻 sha1 获取对应 id
+
+        GET https://proapi.115.com/{app}/2.0/ufile/get_by_sha1s
+
+        :payload:
+            - sha1s: str 💡 文件的 SHA1 摘要值，多个用逗号 "," 隔开
+            - sha1s[]: str
+            - ...
+            - sha1s[1]: str
+            - sha1s[2]: str
+            - ...
+        """
+        api = complete_url("/2.0/ufile/get_by_sha1s", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"sha1s": payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_category_get(
         self, 
         payload: int | str | dict, 
@@ -11156,6 +11292,50 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_cover(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_cover(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_cover(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """查看是否有封面
+
+        GET https://webapi.115.com/files/cover
+
+        :payload:
+            - file_id: int | str 💡 文件或目录 id
+            - folder_as_file: 0 | 1 = <default>
+        """
+        api = complete_url("/files/cover", base_url=base_url)
+        if isinstance(payload, (int, str)):
+            payload = {"file_id": payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_cover_set(
         self, 
         payload: int | str | Iterable[int | str] | list[tuple] | dict, 
@@ -11248,6 +11428,51 @@ class P115Client(P115OpenClient):
             async_=async_, 
             **request_kwargs, 
         )
+
+    @overload
+    def fs_cover_show(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_cover_show(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_cover_show(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """是否生成封面
+
+        POST https://webapi.115.com/files/cover
+
+        :payload:
+            - file_id: int | str 💡 文件或目录 id，多个用逗号 "," 隔开
+            - show: 0 | 1 = 1
+        """
+        api = complete_url("/files/cover", base_url=base_url)
+        if isinstance(payload, (int, str)):
+            payload = {"file_id": payload}
+        payload.setdefault("show", 1)
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
     def fs_delete(
@@ -12234,6 +12459,52 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_file_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_file_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_file_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取文件或目录的基本信息
+
+        GET https://proapi.115.com/{app}/files/getinfo
+
+        :payload:
+            - file_id: int | str 💡 文件或目录的 id，不能为 0，只能传 1 个 id，如果有多个只采用第一个
+        """
+        api = complete_url("/files/getinfo", base_url=base_url, app=app)
+        if isinstance(payload, (int, str)):
+            payload = {"file_id": payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_file_skim(
         self, 
         payload: int | str | Iterable[int | str] | dict, 
@@ -12272,7 +12543,7 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/files/file
 
         .. note::
-            如果需要查询的 id 特别多，请指定 `method="POST"`
+            如果需要查询的 id 特别多，请指定 ``method="POST"``
 
         :payload:
             - file_id: int | str 💡 文件或目录的 id，不能为 0，多个用逗号 "," 隔开
@@ -12342,7 +12613,7 @@ class P115Client(P115OpenClient):
         .. hint::
             当一个 cookies 被另一个更新的登录所失效，并不意味着这个 cookies 就直接不可用了。
 
-            如果你使用的是 ``proapi`` 下的接口，则会让你重新登录。但是 `webapi`、`aps` 等之下的接口，却依然可以正常使用。具体哪些失效，哪些还正常，请自行试验总结。这就意味着可以设计一种同一设备多 cookies 做池的分流策略。
+            如果你使用的是 ``proapi`` 下的接口，则会让你重新登录。但是 ``webapi```、``aps`` 等之下的接口，却依然可以正常使用。具体哪些失效，哪些还正常，请自行试验总结。这就意味着可以设计一种同一设备多 cookies 做池的分流策略。
 
         .. hint::
             对于普通的文件系统，我们只允许任何一个目录中不可有相同的名字，但是 115 网盘中却可能有重复：
@@ -12591,7 +12862,7 @@ class P115Client(P115OpenClient):
                 - "user_etime": 事件时间（无效，效果相当于 "user_utime"）
                 - "user_utime": 修改时间
                 - "user_ptime": 创建时间（无效，效果相当于 "user_utime"）
-                - "user_otime": 上一次打开时间（无效，效果相当于 "user_utime"）
+                - "user_otime": 上一次打开时间
 
             - r_all: 0 | 1 = <default>
             - record_open_time: 0 | 1 = 1 💡 是否要记录目录的打开时间
@@ -12630,6 +12901,8 @@ class P115Client(P115OpenClient):
             "aid": 1, "count_folders": 1, "limit": 32, "offset": 0, 
             "record_open_time": 1, "show_dir": 1, "cid": 0, **payload, 
         }
+        if payload.get("o") == "user_otime":
+            payload.setdefault("custom_order", "")
         if payload.keys() & frozenset(("asc", "fc_mix", "o")):
             payload.setdefault("custom_order", 2)
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
@@ -13039,141 +13312,6 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
-    def fs_files_blank_document(
-        self, 
-        payload: str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_files_blank_document(
-        self, 
-        payload: str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_files_blank_document(
-        self, 
-        payload: str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """新建空白 office 文件
-
-        POST https://webapi.115.com/files/blank_document
-
-        :payload:
-            - file_name: str      💡 文件名，不含后缀
-            - pid: int | str = 0  💡 目录 id，对应 parent_id
-            - type: 1 | 2 | 3 = 1 💡 1:Word文档(.docx) 2:Excel表格(.xlsx) 3:PPT文稿(.pptx)
-        """
-        api = complete_url("/files/blank_document", base_url=base_url)
-        if isinstance(payload, str):
-            payload = {"file_name": payload}
-        payload = {"pid": 0, "type": 1, **payload}
-        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
-
-    @overload
-    def fs_files_cover(
-        self, 
-        payload: int | str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_files_cover(
-        self, 
-        payload: int | str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_files_cover(
-        self, 
-        payload: int | str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """查看是否有封面
-
-        GET https://webapi.115.com/files/cover
-
-        :payload:
-            - file_id: int | str 💡 文件或目录 id
-            - folder_as_file: 0 | 1 = <default>
-        """
-        api = complete_url("/files/cover", base_url=base_url)
-        if isinstance(payload, (int, str)):
-            payload = {"file_id": payload}
-        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
-
-    @overload
-    def fs_files_cover_set(
-        self, 
-        payload: int | str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_files_cover_set(
-        self, 
-        payload: int | str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_files_cover_set(
-        self, 
-        payload: int | str | dict, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """是否生成封面
-
-        POST https://webapi.115.com/files/cover
-
-        :payload:
-            - file_id: int | str 💡 文件或目录 id，多个用逗号 "," 隔开
-            - show: 0 | 1 = 1
-        """
-        api = complete_url("/files/cover", base_url=base_url)
-        if isinstance(payload, (int, str)):
-            payload = {"file_id": payload}
-        payload.setdefault("show", 1)
-        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
-
-    @overload
     def fs_files_image(
         self, 
         payload: int | str | dict, 
@@ -13510,214 +13648,6 @@ class P115Client(P115OpenClient):
         payload = {"limit": 32, "offset": 0, "aid": 1, "cid": 0, "cur": 1, "type": -1, **payload}
         if payload["type"] == 99:
             payload["type"] = -1
-        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
-
-    @overload
-    def fs_files_recent_docs(
-        self, 
-        payload: int | dict = 1000, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_files_recent_docs(
-        self, 
-        payload: int | dict = 1000, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_files_recent_docs(
-        self, 
-        payload: int | dict = 1000, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """获取最近上传的文档
-
-        POST https://webapi.115.com/files/recent
-
-        .. todo::
-            这个接口可能支持其它参数，但目前暂未搞清楚
-
-        :payload:
-            - limit: int
-        """
-        api = complete_url("/files/recent", base_url=base_url)
-        if isinstance(payload, int):
-            payload = {"limit": payload}
-        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
-
-    @overload
-    def fs_files_recent_docs_app(
-        self, 
-        payload: int | dict = 1000, 
-        /, 
-        app: str = "android", 
-        base_url: str | Callable[[], str] = "https://proapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_files_recent_docs_app(
-        self, 
-        payload: int | dict = 1000, 
-        /, 
-        app: str = "android", 
-        base_url: str | Callable[[], str] = "https://proapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_files_recent_docs_app(
-        self, 
-        payload: int | dict = 1000, 
-        /, 
-        app: str = "android", 
-        base_url: str | Callable[[], str] = "https://proapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """获取最近上传的文档
-
-        POST https://proapi.115.com/{app}/2.0/ufile/recent
-
-        .. todo::
-            这个接口可能支持其它参数，但目前暂未搞清楚
-
-        :payload:
-            - limit: int
-        """
-        api = complete_url("/2.0/ufile/recent", base_url=base_url, app=app)
-        if isinstance(payload, int):
-            payload = {"limit": payload}
-        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
-
-    @overload
-    def fs_files_second_type(
-        self, 
-        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_files_second_type(
-        self, 
-        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_files_second_type(
-        self, 
-        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """获取目录中某个文件类型的扩展名的（去重）列表
-
-        GET https://webapi.115.com/files/get_second_type
-
-        :payload:
-            - cid: int | str = 0 💡 目录 id，对应 parent_id
-            - type: int = 1 💡 文件类型
-
-                - 1: 文档
-                - 2: 图片
-                - 3: 音频
-                - 4: 视频
-                - 5: 压缩包
-                - 6: 软件/应用
-                - 7: 书籍
-
-            - file_label: int | str = <default> 💡 标签 id，多个用逗号 "," 隔开
-        """
-        api = complete_url("/files/get_second_type", base_url=base_url)
-        if isinstance(payload, int):
-            payload = {"type": payload}
-        payload = {"cid": 0, "type": 1, **payload}
-        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
-
-    @overload
-    def fs_files_second_type_app(
-        self, 
-        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
-        /, 
-        app: str = "android", 
-        base_url: str | Callable[[], str] = "https://proapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_files_second_type_app(
-        self, 
-        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
-        /, 
-        app: str = "android", 
-        base_url: str | Callable[[], str] = "https://proapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_files_second_type_app(
-        self, 
-        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
-        /, 
-        app: str = "android", 
-        base_url: str | Callable[[], str] = "https://proapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """获取目录中某个文件类型的扩展名的（去重）列表
-
-        GET https://proapi.115.com/{app}/2.0/ufile/get_second_type
-
-        :payload:
-            - cid: int | str = 0 💡 目录 id，对应 parent_id
-            - type: int = 1 💡 文件类型
-
-                - 1: 文档
-                - 2: 图片
-                - 3: 音频
-                - 4: 视频
-                - 5: 压缩包
-                - 6: 软件/应用
-                - 7: 书籍
-
-            - file_label: int | str = <default> 💡 标签 id，多个用逗号 "," 隔开
-        """
-        api = complete_url("/2.0/ufile/get_second_type", base_url=base_url, app=app)
-        if isinstance(payload, int):
-            payload = {"type": payload}
-        payload = {"cid": 0, "type": 1, **payload}
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -14063,13 +13993,13 @@ class P115Client(P115OpenClient):
         POST https://proapi.115.com/{app}/folder/update
 
         .. note::
-            如果提供了 ``cid`` 和 `name`，则表示对 ``cid`` 对应的文件或目录进行改名，否则创建目录
+            如果提供了 ``cid`` 和 ``name``，则表示对 ``cid`` 对应的文件或目录进行改名，否则创建目录
 
         :payload:
             - name: str 💡 名字
             - pid: int | str = 0 💡 在此目录 id 下创建目录
             - aid: int = 1 💡 area_id
-            - cid: int = <default> 💡 文件或目录的 id，优先级高于 `pid`
+            - cid: int = <default> 💡 文件或目录的 id，优先级高于 ``pid``
             - user_id: int | str = <default> 💡 用户 id
             - ...
         """
@@ -14116,13 +14046,13 @@ class P115Client(P115OpenClient):
         POST https://proapi.115.com/{app}/folder
 
         .. note::
-            如果提供了 ``cid`` 和 `name`，则表示对 ``cid`` 对应的文件或目录进行改名，否则创建目录
+            如果提供了 ``cid`` 和 ``name``，则表示对 ``cid`` 对应的文件或目录进行改名，否则创建目录
 
         :payload:
             - name: str 💡 名字
             - pid: int | str = 0 💡 在此目录 id 下创建目录
             - aid: int = 1 💡 area_id
-            - cid: int = <default> 💡 文件或目录的 id，优先级高于 `pid`
+            - cid: int = <default> 💡 文件或目录的 id，优先级高于 ``pid``
             - user_id: int | str = <default> 💡 用户 id
             - ...
         """
@@ -16688,6 +16618,63 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_music2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取音乐信息（其实只有一个下载链接）
+
+        GET https://webapi.115.com/files/audio
+
+        .. note::
+            只支持音频，不然则会报错。获取的下载链接只能同时打开 4 次，``platform="weixin"`` 时不锁 "user-agent"，否则不仅锁 "user-agent" 而且有额外 "set-cookie"。
+
+        :payload:
+            - pickcode: str 💡 提取码
+            - pick_code: str 💡 提取码，和 "pickcode" 只取其一
+            - topic_id: int = <default>
+            - music_id: int = <default>
+            - share_id: int | str = 0
+            - play_origin: 0 | 1 = 1
+            - download: int = <default>
+            - platform: str = "weixin" 💡 如果取值为 "weixin"，则会多一个字段 "audio_url"，且获取的链接不锁 "user-agent"
+        """
+        api = complete_url("/files/audio", base_url=base_url)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        payload = {"platform": "weixin", "play_origin": 1, **payload}
+        request_kwargs.setdefault("follow_redirects", False)
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_music_app(
         self, 
         payload: int | str | dict, 
@@ -16737,6 +16724,65 @@ class P115Client(P115OpenClient):
             - play_origin: 0 | 1 = 1
         """
         api = complete_url("/music/musicplay", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        payload.setdefault("play_origin", 1)
+        if "pickcode" not in payload and "pick_code" in payload:
+            payload["pickcode"] = payload["pick_code"]
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_app2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_app2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_app2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取音乐信息
+
+        GET https://proapi.115.com/{app}/music/audioplay
+
+        .. note::
+            只支持音频，不然则会报错。获取的下载链接只能同时打开 4 次，但不锁 "user-agent"。
+
+        :payload:
+            - pickcode: str 💡 提取码
+            - pick_code: str 💡 提取码，和 "pickcode" 只取其一
+            - music_id: int = <default>
+            - topic_id: int = <default>
+            - share_id: int | str = 0
+            - play_origin: 0 | 1 = 1
+        """
+        api = complete_url("/music/audioplay", base_url=base_url, app=app)
         if isinstance(payload, str):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
@@ -17045,7 +17091,7 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/files/music_info
 
         .. note::
-            调用此接口后，可能返回失败信息 `{"state": false}`，后台会默默处理，等会再调用或许就能成功。无论是否音频，都能产生一条【最近操作】的【浏览音频】记录
+            调用此接口后，可能返回失败信息 ``{"state": false}``，后台会默默处理，等会再调用或许就能成功。无论是否音频，都能产生一条【最近操作】的【浏览音频】记录
 
         :payload:
             - pickcode: str 💡 提取码
@@ -17845,6 +17891,101 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_recent_docs(
+        self, 
+        payload: int | dict = 1000, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_recent_docs(
+        self, 
+        payload: int | dict = 1000, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_recent_docs(
+        self, 
+        payload: int | dict = 1000, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取最近上传的文档
+
+        POST https://webapi.115.com/files/recent
+
+        .. todo::
+            这个接口可能支持其它参数，但目前暂未搞清楚
+
+        :payload:
+            - limit: int
+        """
+        api = complete_url("/files/recent", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"limit": payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_recent_docs_app(
+        self, 
+        payload: int | dict = 1000, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_recent_docs_app(
+        self, 
+        payload: int | dict = 1000, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_recent_docs_app(
+        self, 
+        payload: int | dict = 1000, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取最近上传的文档
+
+        POST https://proapi.115.com/{app}/2.0/ufile/recent
+
+        .. todo::
+            这个接口可能支持其它参数，但目前暂未搞清楚
+
+        :payload:
+            - limit: int
+        """
+        api = complete_url("/2.0/ufile/recent", base_url=base_url, app=app)
+        if isinstance(payload, int):
+            payload = {"limit": payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_rename(
         self, 
         payload: tuple[int | str, str] | dict | Iterable[tuple[int | str, str]], 
@@ -18200,9 +18341,12 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/files/search
 
         .. attention::
-            最多只能取回前 10,000 条数据，也就是 `limit + offset <= 10_000`，不过可以一次性取完
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
 
-            不过就算正确设置了 ``limit`` 和 `offset`，并且总数据量大于 `limit + offset`，可能也不足 `limit`，这应该是 bug，也就是说，就算数据总量足够你也取不到足量
+        .. attention::
+            最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
+
+            不过就算正确设置了 ``limit`` 和 ``offset``，并且总数据量大于 ``limit + offset``，可能也不足 ``limit``，这应该是 bug，也就是说，就算数据总量足够你也取不到足量
 
             它返回数据中的 ``count`` 字段的值表示总数据量（即使你只能取前 10,000 条），往往并不准确，最多能当作一个可参考的估计值
 
@@ -18256,11 +18400,11 @@ class P115Client(P115OpenClient):
 
             - offset: int = 0  💡 索引偏移，索引从 0 开始计算
             - qid: int | str = <default>
-            - resp_ver: int | str = <default>
+            - resp_ver: float | str = <default>
             - search_value: str = "." 💡 搜索文本，可以是 sha1
             - source: str = <default> 💡 来源
             - star: 0 | 1 = <default> 💡 是否打星标
-            - suffix: str = <default> 💡 文件后缀（扩展名），优先级高于 `type`
+            - suffix: str = <default> 💡 文件后缀（扩展名），优先级高于 ``type``
             - type: int = <default>   💡 文件类型
 
                 - 0: 全部（仅当前目录）
@@ -18324,9 +18468,12 @@ class P115Client(P115OpenClient):
         GET https://proapi.115.com/{app}/files/search
 
         .. attention::
-            最多只能取回前 10,000 条数据，也就是 `limit + offset <= 10_000`，不过可以一次性取完
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
 
-            不过就算正确设置了 ``limit`` 和 `offset`，并且总数据量大于 `limit + offset`，可能也不足 `limit`，这应该是 bug，也就是说，就算数据总量足够你也取不到足量
+        .. attention::
+            最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
+
+            不过就算正确设置了 ``limit`` 和 ``offset``，并且总数据量大于 ``limit + offset``，可能也不足 ``limit``，这应该是 bug，也就是说，就算数据总量足够你也取不到足量
 
             它返回数据中的 ``count`` 字段的值表示总数据量（即使你只能取前 10,000 条），往往并不准确，最多能当作一个可参考的估计值
 
@@ -18438,9 +18585,12 @@ class P115Client(P115OpenClient):
             似乎不支持标签搜索
 
         .. attention::
-            最多只能取回前 10,000 条数据，也就是 `limit + offset <= 10_000`，不过可以一次性取完
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
 
-            不过就算正确设置了 ``limit`` 和 `offset`，并且总数据量大于 `limit + offset`，可能也不足 `limit`，这应该是 bug，也就是说，就算数据总量足够你也取不到足量
+        .. attention::
+            最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
+
+            不过就算正确设置了 ``limit`` 和 ``offset``，并且总数据量大于 ``limit + offset``，可能也不足 ``limit``，这应该是 bug，也就是说，就算数据总量足够你也取不到足量
 
             它返回数据中的 ``count`` 字段的值表示总数据量（即使你只能取前 10,000 条），往往并不准确，最多能当作一个可参考的估计值
 
@@ -18511,6 +18661,119 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_second_type(
+        self, 
+        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_second_type(
+        self, 
+        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_second_type(
+        self, 
+        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取目录中某个文件类型的扩展名的（去重）列表
+
+        GET https://webapi.115.com/files/get_second_type
+
+        :payload:
+            - cid: int | str = 0 💡 目录 id，对应 parent_id
+            - type: int = 1 💡 文件类型
+
+                - 1: 文档
+                - 2: 图片
+                - 3: 音频
+                - 4: 视频
+                - 5: 压缩包
+                - 6: 软件/应用
+                - 7: 书籍
+
+            - file_label: int | str = <default> 💡 标签 id，多个用逗号 "," 隔开
+        """
+        api = complete_url("/files/get_second_type", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"type": payload}
+        payload = {"cid": 0, "type": 1, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_second_type_app(
+        self, 
+        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_second_type_app(
+        self, 
+        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_second_type_app(
+        self, 
+        payload: Literal[1, 2, 3, 4, 5, 6, 7] | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取目录中某个文件类型的扩展名的（去重）列表
+
+        GET https://proapi.115.com/{app}/2.0/ufile/get_second_type
+
+        :payload:
+            - cid: int | str = 0 💡 目录 id，对应 parent_id
+            - type: int = 1 💡 文件类型
+
+                - 1: 文档
+                - 2: 图片
+                - 3: 音频
+                - 4: 视频
+                - 5: 压缩包
+                - 6: 软件/应用
+                - 7: 书籍
+
+            - file_label: int | str = <default> 💡 标签 id，多个用逗号 "," 隔开
+        """
+        api = complete_url("/2.0/ufile/get_second_type", base_url=base_url, app=app)
+        if isinstance(payload, int):
+            payload = {"type": payload}
+        payload = {"cid": 0, "type": 1, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_shasearch(
         self, 
         payload: str | dict, 
@@ -18546,7 +18809,7 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/files/shasearch
 
         .. note::
-            这是个非常早期的接口，高级功能请直接使用 `client.fs_search`。这个方法最多只能获得一条记录，并且不支持指定搜索目录，而且当未搜索到时，返回的信息为 '{"state": false, "error": "文件错误"}'
+            这是个非常早期的接口，高级功能请直接使用 ``client.fs_search``。这个方法最多只能获得一条记录，并且不支持指定搜索目录，而且当未搜索到时，返回的信息为 '{"state": false, "error": "文件错误"}'
 
         :payload:
             - sha1: str
@@ -18889,7 +19152,7 @@ class P115Client(P115OpenClient):
         async_: Literal[False, True] = False, 
         **request_kwargs, 
     ) -> dict | Coroutine[Any, Any, dict]:
-        """获取使用空间的统计数据（最简略，如需更详细，请用 `fs.user_space_info()`）
+        """获取使用空间的统计数据（最简略，如需更详细，请用 ``fs.user_space_info()``）
 
         GET https://115.com/index.php?ct=ajax&ac=get_storage_info
         """
@@ -18998,7 +19261,157 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_supervision_list(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_supervision_list(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_supervision_list(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """通过 pickcode 获取文件信息
+
+        POST https://webapi.115.com/files/supervision_list
+
+        .. attention::
+            ``pickcode`` 必须和实际值一致，且数目尽量限制在 9,0000 条以内，不然可能报错，推荐值 5,0000
+
+        :payload:
+            - pickcode: str 💡 提取码，多个用逗号 "," 隔开
+            - share_id: int | str = <default>
+        """
+        api = complete_url("/files/supervision_list", base_url=base_url)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        elif not isinstance(payload, dict):
+            payload = {"pickcode": ",".join(payload)}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_supervision_list_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_supervision_list_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_supervision_list_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """通过 pickcode 获取文件信息
+
+        POST https://proapi.115.com/{app}/files/supervision_list
+
+        .. attention::
+            ``pickcode`` 必须和实际值一致，且数目尽量限制在 9,0000 条以内，不然可能报错，推荐值 5,0000
+
+        :payload:
+            - pickcode: str 💡 提取码，多个用逗号 "," 隔开
+            - preview_type: str = "file" 💡 file:文件 doc:文档 video:视频 music:音乐 pic:图片
+            - share_id: int | str = <default>
+        """
+        api = complete_url("/files/supervision_list", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        elif not isinstance(payload, dict):
+            payload = {"pickcode": ",".join(payload)}
+        payload.setdefault("preview_type", "file")
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_sys_dir(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_sys_dir(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_sys_dir(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取系统目录（在根目录下，使用 ``fs_files`` 接口罗列时，数目体现在返回值的 ``sys_count`` 字段）
+
+        GET https://webapi.115.com/files/getpackage
+
+        :payload:
+            - sys_dir: int 💡 0:最近接收 1:手机相册 2:云下载 3:我的时光记录 4,10,20,21,22,30,40,50,60,70:(未知)
+        """
+        api = complete_url("/files/getpackage", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"sys_dir": payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_sys_dir_app(
         self, 
         payload: int | dict = 0, 
         /, 
@@ -19010,7 +19423,7 @@ class P115Client(P115OpenClient):
     ) -> dict:
         ...
     @overload
-    def fs_sys_dir(
+    def fs_sys_dir_app(
         self, 
         payload: int | dict = 0, 
         /, 
@@ -19021,7 +19434,7 @@ class P115Client(P115OpenClient):
         **request_kwargs, 
     ) -> Coroutine[Any, Any, dict]:
         ...
-    def fs_sys_dir(
+    def fs_sys_dir_app(
         self, 
         payload: int | dict = 0, 
         /, 
@@ -19136,7 +19549,7 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/files/video
 
         .. caution::
-            ``local`` 在有些视频上不起作用，无论如何，都相当于 `local=0`，可能是因为文件超过 200 MB
+            ``local`` 在有些视频上不起作用，无论如何，都相当于 ``local=0``，可能是因为文件超过 200 MB
 
             但如果 ``local=1`` 有效，则返回仅可得到下载链接，key 为 "download_url"
 
@@ -22013,43 +22426,47 @@ class P115Client(P115OpenClient):
         +-------+----------+------------+----------------------+
         | 02    | D1       | ios        | 115生活_苹果端       |
         +-------+----------+------------+----------------------+
-        | 03    | D2       | bios       | 未知: ios            |
+        | --    | D2       | bios       | 未知: ios            |
         +-------+----------+------------+----------------------+
-        | 04    | D3       | 115ios     | 115_苹果端           |
+        | 03    | D3       | 115ios     | 115_苹果端           |
         +-------+----------+------------+----------------------+
-        | 05    | F1       | android    | 115生活_安卓端       |
+        | 04    | F1       | android    | 115生活_安卓端       |
         +-------+----------+------------+----------------------+
-        | 06    | F2       | bandroid   | 未知: android        |
+        | --    | F2       | bandroid   | 未知: android        |
         +-------+----------+------------+----------------------+
-        | 07    | F3       | 115android | 115_安卓端           |
+        | 05    | F3       | 115android | 115_安卓端           |
         +-------+----------+------------+----------------------+
-        | 08    | H1       | ipad       | 115生活_苹果平板端   |
+        | 06    | H1       | ipad       | 115生活_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 09    | H2       | bipad      | 未知: ipad           |
+        | --    | H2       | bipad      | 未知: ipad           |
         +-------+----------+------------+----------------------+
-        | 10    | H3       | 115ipad    | 115_苹果平板端       |
+        | 07    | H3       | 115ipad    | 115_苹果平板端       |
         +-------+----------+------------+----------------------+
-        | 11    | I1       | tv         | 115生活_安卓电视端   |
+        | 08    | I1       | tv         | 115生活_安卓电视端   |
         +-------+----------+------------+----------------------+
-        | 12    | I2       | apple_tv   | 115生活_苹果电视端   |
+        | 09    | I2       | apple_tv   | 115生活_苹果电视端   |
         +-------+----------+------------+----------------------+
-        | 13    | M1       | qandriod   | 115管理_安卓端       |
+        | 10    | M1       | qandriod   | 115管理_安卓端       |
         +-------+----------+------------+----------------------+
-        | 14    | N1       | qios       | 115管理_苹果端       |
+        | 11    | N1       | qios       | 115管理_苹果端       |
         +-------+----------+------------+----------------------+
-        | 15    | O1       | qipad      | 115管理_苹果平板端   |
+        | 12    | O1       | qipad      | 115管理_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 16    | P1       | os_windows | 115生活_Windows端    |
+        | 13    | P1       | os_windows | 115生活_Windows端    |
         +-------+----------+------------+----------------------+
-        | 17    | P2       | os_mac     | 115生活_macOS端      |
+        | 14    | P2       | os_mac     | 115生活_macOS端      |
         +-------+----------+------------+----------------------+
-        | 18    | P3       | os_linux   | 115生活_Linux端      |
+        | 15    | P3       | os_linux   | 115生活_Linux端      |
         +-------+----------+------------+----------------------+
-        | 19    | R1       | wechatmini | 115生活_微信小程序端 |
+        | 16    | P7       | os_harmony | 115生活_鸿蒙电脑端   |
         +-------+----------+------------+----------------------+
-        | 20    | R2       | alipaymini | 115生活_支付宝小程序 |
+        | 17    | R1       | wechatmini | 115生活_微信小程序端 |
         +-------+----------+------------+----------------------+
-        | 21    | S1       | harmony    | 115_鸿蒙端           |
+        | 18    | R2       | alipaymini | 115生活_支付宝小程序 |
+        +-------+----------+------------+----------------------+
+        | 19    | S1       | harmony    | 115_鸿蒙端           |
+        +-------+----------+------------+----------------------+
+        | 20    | S2       | qharmony   | 115管理_鸿蒙端       |
         +-------+----------+------------+----------------------+
         """
         def gen_step():
@@ -22126,43 +22543,47 @@ class P115Client(P115OpenClient):
         +-------+----------+------------+----------------------+
         | 02    | D1       | ios        | 115生活_苹果端       |
         +-------+----------+------------+----------------------+
-        | 03    | D2       | bios       | 未知: ios            |
+        | --    | D2       | bios       | 未知: ios            |
         +-------+----------+------------+----------------------+
-        | 04    | D3       | 115ios     | 115_苹果端           |
+        | 03    | D3       | 115ios     | 115_苹果端           |
         +-------+----------+------------+----------------------+
-        | 05    | F1       | android    | 115生活_安卓端       |
+        | 04    | F1       | android    | 115生活_安卓端       |
         +-------+----------+------------+----------------------+
-        | 06    | F2       | bandroid   | 未知: android        |
+        | --    | F2       | bandroid   | 未知: android        |
         +-------+----------+------------+----------------------+
-        | 07    | F3       | 115android | 115_安卓端           |
+        | 05    | F3       | 115android | 115_安卓端           |
         +-------+----------+------------+----------------------+
-        | 08    | H1       | ipad       | 115生活_苹果平板端   |
+        | 06    | H1       | ipad       | 115生活_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 09    | H2       | bipad      | 未知: ipad           |
+        | --    | H2       | bipad      | 未知: ipad           |
         +-------+----------+------------+----------------------+
-        | 10    | H3       | 115ipad    | 115_苹果平板端       |
+        | 07    | H3       | 115ipad    | 115_苹果平板端       |
         +-------+----------+------------+----------------------+
-        | 11    | I1       | tv         | 115生活_安卓电视端   |
+        | 08    | I1       | tv         | 115生活_安卓电视端   |
         +-------+----------+------------+----------------------+
-        | 12    | I2       | apple_tv   | 115生活_苹果电视端   |
+        | 09    | I2       | apple_tv   | 115生活_苹果电视端   |
         +-------+----------+------------+----------------------+
-        | 13    | M1       | qandriod   | 115管理_安卓端       |
+        | 10    | M1       | qandriod   | 115管理_安卓端       |
         +-------+----------+------------+----------------------+
-        | 14    | N1       | qios       | 115管理_苹果端       |
+        | 11    | N1       | qios       | 115管理_苹果端       |
         +-------+----------+------------+----------------------+
-        | 15    | O1       | qipad      | 115管理_苹果平板端   |
+        | 12    | O1       | qipad      | 115管理_苹果平板端   |
         +-------+----------+------------+----------------------+
-        | 16    | P1       | os_windows | 115生活_Windows端    |
+        | 13    | P1       | os_windows | 115生活_Windows端    |
         +-------+----------+------------+----------------------+
-        | 17    | P2       | os_mac     | 115生活_macOS端      |
+        | 14    | P2       | os_mac     | 115生活_macOS端      |
         +-------+----------+------------+----------------------+
-        | 18    | P3       | os_linux   | 115生活_Linux端      |
+        | 15    | P3       | os_linux   | 115生活_Linux端      |
         +-------+----------+------------+----------------------+
-        | 19    | R1       | wechatmini | 115生活_微信小程序端 |
+        | 16    | P7       | os_harmony | 115生活_鸿蒙电脑端   |
         +-------+----------+------------+----------------------+
-        | 20    | R2       | alipaymini | 115生活_支付宝小程序 |
+        | 17    | R1       | wechatmini | 115生活_微信小程序端 |
         +-------+----------+------------+----------------------+
-        | 21    | S1       | harmony    | 115_鸿蒙端           |
+        | 18    | R2       | alipaymini | 115生活_支付宝小程序 |
+        +-------+----------+------------+----------------------+
+        | 19    | S1       | harmony    | 115_鸿蒙端           |
+        +-------+----------+------------+----------------------+
+        | 20    | S2       | qharmony   | 115管理_鸿蒙端       |
         +-------+----------+------------+----------------------+
         """
         app = SSOENT_TO_APP.get(app, app)
@@ -22291,7 +22712,7 @@ class P115Client(P115OpenClient):
         .. note::
             用返回数据构造链接，可由此监听 websocket 消息，但目前来看，最多也就实时获得一个【删除】事件
 
-            `wss://{server}/?uid={user_id}&session={session_id}&client_version=100&client_type=5&sequence_id=0&source=web&device_id=0000000000000000000000000000000000000000`
+            ``wss://{server}/?uid={user_id}&session={session_id}&client_version=100&client_type=5&sequence_id=0&source=web&device_id=0000000000000000000000000000000000000000``
         """
         api = complete_url(base_url=base_url, query={"ct": "im", "ac": "get_websocket_host"})
         return self.request(url=api, async_=async_, **request_kwargs)
@@ -22661,8 +23082,8 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/multimedia/listen
 
         .. note::
-            - 指定 `multimedia_id`，则罗列此专辑（详情）的基本信息和文件列表
-            - 指定 `parent_id`，则罗列关联此 id 的专辑（详情）列表
+            - 指定 ``multimedia_id``，则罗列此专辑（详情）的基本信息和文件列表
+            - 指定 ``parent_id``，则罗列关联此 id 的专辑（详情）列表
             - 都不指定，则罗列所有专辑（详情）列表
 
         .. todo::
@@ -22804,8 +23225,8 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/multimedia/watch
 
         .. note::
-            - 指定 `multimedia_id`，则罗列此专辑（详情）的基本信息和文件列表
-            - 指定 `parent_id`，则罗列关联此 id 的专辑（详情）列表
+            - 指定 ``multimedia_id``，则罗列此专辑（详情）的基本信息和文件列表
+            - 指定 ``parent_id``，则罗列关联此 id 的专辑（详情）列表
             - 都不指定，则罗列所有专辑（详情）列表
 
         .. todo::
@@ -23283,7 +23704,7 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/multimedia/related
 
         .. note::
-            未指定 ``related_id`` 时，则是添加（此时需要指定 `related_name`）；指定时，则是修改
+            未指定 ``related_id`` 时，则是添加（此时需要指定 ``related_name``）；指定时，则是修改
 
         .. todo::
             暂不支持删除人员
@@ -23424,7 +23845,7 @@ class P115Client(P115OpenClient):
             目前支持创建最多 3 级分类，`parent_id=0` 时为 1 级分类
 
         .. note::
-            未指定 ``type_id`` 时，则是添加（此时需要指定 `type_name`）；指定时，则是修改
+            未指定 ``type_id`` 时，则是添加（此时需要指定 ``type_name``）；指定时，则是修改
 
         .. todo::
             暂不支持删除分类
@@ -24245,7 +24666,7 @@ class P115Client(P115OpenClient):
         :payload:
             - ac: "" | "all" = "all"  💡 如果为 "all"，则显示完整信息，如果为 ""，则显示简要信息（只有标题，没有内容文本）
             - start: int = 0          💡 开始索引，从 0 开始
-            - page_size: int = 1150   💡 分页大小，相当于 `limit`
+            - page_size: int = 1150   💡 分页大小，相当于 ``limit``
             - cid: int = 0            💡 分类 id：0:全部 -10:云收藏 -15:消息备忘
             - has_picknews: 0 | 1 = 1 💡 是否显示 id 为负数的分类
             - keyword: str = <default>
@@ -24454,16 +24875,19 @@ class P115Client(P115OpenClient):
         GET https://note.115.com/api/2.0/api.php?ac=search
 
         :payload:
-            - q: str 💡 搜索词
-            - start: int = 0          💡 开始索引，从 0 开始
-            - limit: int = 1150       💡 最多返回数量
+            - q: str                   💡 搜索词
+            - start: int = 0           💡 开始索引，从 0 开始
+            - limit: int = 1150        💡 最多返回数量
+            - cid: int = 0             💡 分类 id
+            - has_picknews: 0 | 1 = 1  💡 是否显示 id 为负数的分类
+            - msg_note: 0 | 1 = 1
+            - client: str = <default>  💡 客户端，例如 "wechatmini"
+            - app_ver: float | str = <default> 💡 版本号，例如 "1.1"
             - count: int = <default>
-            - cid: int = 0            💡 分类 id
-            - has_picknews: 0 | 1 = 1 💡 是否显示 id 为负数的分类
             - create_time1: str = <default>
             - create_time2: str = <default>
-            - start_time: str = <default>    💡 开始日期，格式为 YYYY-MM-DD
-            - end_time: str = <default>      💡 结束日期（含），格式为 YYYY-MM-DD
+            - start_time: str = <default>    💡 开始日期，格式为 YYYYMMDD
+            - end_time: str = <default>      💡 结束日期（含），格式为 YYYYMMDD
             - tag_arr: str = <default>    💡 标签文本
             - tag_arr[]: str = <default>  💡 标签文本（多个用 "[]" 后缀）
             - ...
@@ -24474,7 +24898,7 @@ class P115Client(P115OpenClient):
         api = complete_url("/api/2.0/api.php", base_url=base_url, query={"ac": "search"})
         if isinstance(payload, str):
             payload = {"q": payload}
-        payload = {"has_picknews": 1, "limit": 1150, "start": 0, **payload}
+        payload = {"has_picknews": 1, "msg_note": 1, "limit": 1150, "start": 0, **payload}
         if request_kwargs.get("method", "").upper() == "POST":
             return self.request(url=api, data=payload, async_=async_, **request_kwargs)
         else:
@@ -24704,6 +25128,7 @@ class P115Client(P115OpenClient):
             - q: str = ""                💡 搜索词
             - is_return_color: 0 | 1 = 1 💡 是否返回颜色
             - limit: int = 1150          💡 最多返回数量
+            - app_ver: float | str = <default> 💡 版本号，例如 "1.1"
         """
         api = complete_url("/api/2.0/api.php", base_url=base_url, query={"ac": "get_latest_tags"})
         if isinstance(payload, str):
@@ -25053,7 +25478,7 @@ class P115Client(P115OpenClient):
         POST https://webapi.115.com/photo/photo
 
         .. note::
-            虽然被认为是图片的格式很多（你可以用这个方法 ``client.fs_files_second_type({"type": 2})`` 获得网盘中的所有图片格式），但仅支持以下格式图片添加到相册：jpg,jpeg,png,gif,svg,webp,heic,bmp,dng
+            虽然被认为是图片的格式很多（你可以用这个方法 ``client.fs_second_type({"type": 2})`` 获得网盘中的所有图片格式），但仅支持以下格式图片添加到相册：jpg,jpeg,png,gif,svg,webp,heic,bmp,dng
 
         .. caution::
             添加到相册，其实就是复制到 "/手机相册" 目录，如果需要删除，就直接用 ``fs_delete`` 即可
@@ -25667,7 +26092,7 @@ class P115Client(P115OpenClient):
             - offset: int = 0    💡 开始索引，从 0 开始
             - limit: int = 99999 💡 最多返回数量
             - album_id: int | str = <default> 💡 相册 id。如果为 -1，则是【默认加密相册】；如果不指定，则是所有相册
-            - key_word: str = <default>
+            - key_word: str = <default> 💡 搜索的关键词
         """
         api = complete_url("/photo/phototimeline", base_url=base_url)
         if isinstance(payload, int):
@@ -25716,7 +26141,7 @@ class P115Client(P115OpenClient):
         POST https://webapi.115.com/rb/secret_del
 
         .. note::
-            只要不指定 `tid`，就会清空回收站，如果有目录正在删除中则会被阻止
+            只要不指定 ``tid``，就会清空回收站，如果有目录正在删除中则会被阻止
 
         .. note::
             可以在设置中的【账号安全/安全密钥】页面下，关闭【文件(隐藏模式/清空删除回收站)】的按钮，就不需要传安全密钥了
@@ -25773,7 +26198,7 @@ class P115Client(P115OpenClient):
         POST https://webapi.115.com/rb/clean
 
         .. note::
-            如果没有指定任一 `rid`，就是清空回收站，如果有目录正在删除中则会被阻止
+            如果没有指定任一 ``rid``，就是清空回收站，如果有目录正在删除中则会被阻止
 
         .. tip::
             这个接口必须提供安全密钥。如果不提供，则默认使用 "000000"，在不必要的情况下，完全可以把安全密钥设为这个值
@@ -25835,7 +26260,7 @@ class P115Client(P115OpenClient):
         POST https://proapi.115.com/{app}/rb/secret_del
 
         .. note::
-            只要不指定 `tid`，就是清空回收站，如果有目录正在删除中则会被阻止
+            只要不指定 ``tid``，就是清空回收站，如果有目录正在删除中则会被阻止
 
         .. note::
             可以在设置中的【账号安全/安全密钥】页面下，关闭【文件(隐藏模式/清空删除回收站)】的按钮，就不需要传安全密钥了
@@ -26478,7 +26903,7 @@ class P115Client(P115OpenClient):
     ) -> P115URL | Coroutine[Any, Any, P115URL]:
         """获取分享链接中某个文件的下载链接
 
-        :param payload: 请求参数，如果为 int 或 str，则视为 `file_id`
+        :param payload: 请求参数，如果为 int 或 str，则视为 ``file_id``
 
             - file_id: int | str 💡 文件 id
             - share_code: str    💡 分享码
@@ -27200,7 +27625,10 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/share/search
 
         .. attention::
-            最多只能取回前 10,000 条数据，也就是 `limit + offset <= 10_000`，不过可以一次性取完
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
+
+        .. attention::
+            最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
 
         :payload:
             - share_code: str    💡 分享码
@@ -27276,6 +27704,9 @@ class P115Client(P115OpenClient):
 
         POST https://webapi.115.com/share/send
 
+        .. attention::
+            分享时会忽略空目录（不包含文件），如果只有空目录，分享会失败
+
         :payload:
             - file_ids: int | str 💡 文件列表，有多个用逗号 "," 隔开
             - is_asc: 0 | 1 = 1 💡 是否升序排列
@@ -27335,6 +27766,9 @@ class P115Client(P115OpenClient):
         """创建（自己的）分享
 
         POST https://proapi.115.com/{app}/2.0/share/send
+
+        .. attention::
+            分享时会忽略空目录（不包含文件），如果只有空目录，分享会失败
 
         :payload:
             - file_ids: int | str 💡 文件列表，有多个用逗号 "," 隔开
@@ -27524,7 +27958,7 @@ class P115Client(P115OpenClient):
         .. note::
             可以作为 ``staticmethod`` 使用
 
-        :param payload: 请求参数，如果为 int 或 str，则视为 `file_id`
+        :param payload: 请求参数，如果为 int 或 str，则视为 ``file_id``
 
             - file_id: int | str 💡 文件 id
             - receive_code: str  💡 访问码（访问密码）
@@ -29046,7 +29480,7 @@ class P115Client(P115OpenClient):
 
         .. note::
             - 文件大小 和 sha1 是必需的，只有 sha1 是没用的。
-            - 如果文件大于等于 1 MB (1048576 B)，就需要 2 次检验一个范围哈希，就必须提供 `read_range_bytes_or_hash`
+            - 如果文件大于等于 1 MB (1048576 B)，就需要 2 次检验一个范围哈希，就必须提供 ``read_range_bytes_or_hash``
 
         :param filename: 文件名
         :param filesize: 文件大小
@@ -29485,7 +29919,8 @@ class P115Client(P115OpenClient):
 
         .. caution::
             如果最终的 ``aid`` 为 1 或 15，则剩余网盘空间会减掉上传文件的大小。
-            尽量不要使 ``aid=15``，因为这会导致白白占掉空间，不能删除，也不能正常下载。
+            尽量不要使 ``aid=15``，因为这会导致白白占掉空间，既不能删除，也不能正常下载。
+            如果 ``aid=7``，则会上传到回收站，虽然不会占用空间，但却删除不了，也不能在回收站列表中查看到（因为没有回收站 id）。
 
         :param file: 待上传的文件
         :param pid: 上传文件到此目录的 id 或 pickcode，或者指定的 target（格式为 ``f"U_{aid}_{pid}"`` 或 ``f"S_{share_id}_{pid}"``）
@@ -29617,7 +30052,17 @@ class P115Client(P115OpenClient):
             - ``U_3_-8``: 此时 ``aid=120``，会平白占用空间，根本不能回收，所以要慎用
             - ``U_3_-9``: 此时 ``aid=12``，可以通过 ``fs_delete_app`` 删除上传后的文件 id 来释放空间
 
-        :param file: 待上传的文件
+        .. caution::
+            不支持 ``Iterable[Buffer]`` 和 ``AsyncIterable[Buffer]``，因为文件可能二次验证，需要随机读取文件的一部分，请自行封装成带缓存的 ``filewrap.SupportsRead`` 或者写入临时文件，或者改用 ``P115Client.upload_file_sample``
+
+        :param file: 待上传的数据、文件、路径、链接
+
+            - ``collections.abc.Buffer``: 二进制数据
+            - ``str``: 文件路径或 HTTP 链接
+            - ``os.PathLike``: 文件路径
+            - ``yarl.URL | http_request.SupportsGeturl``: HTTP 链接
+            - ``filewrap.SupportsRead``: 可读的二进制文件对象
+
         :param pid: 上传文件到此目录的 id 或 pickcode，或者指定的 target（格式为 f"U_{aid}_{pid}" 或 f"S_{share_id}_{pid}"，但这里的 ``aid`` 无论如何取值，都视为 1）
         :param share_id: 共享 id
         :param filename: 文件名，如果为空，则会自动确定

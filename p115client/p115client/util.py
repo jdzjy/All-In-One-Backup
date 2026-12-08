@@ -279,7 +279,7 @@ def complete_url(
                 # NOTE: 这几个值偶尔可用
                 # "wechatmini", "alipaymini", 
                 # NOTE: 这几个值往往不可用
-                # "ipad", "qandroid", "qios", "qipad", "tv", "apple_tv", 
+                # "ipad", "qandroid", "qios", "qipad", "qharmony", "tv", "apple_tv", 
                 # NOTE: 这几个值一定不可用
                 # "web", "desktop", "chrome", 
             ):

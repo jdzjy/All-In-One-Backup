@@ -454,7 +454,17 @@ def upload_file(
     .. note::
         如果想要断点续传，需要提供 ``callback`` 和 ``upload_id``
 
-    :param file: 待上传的文件或其路径
+    .. caution::
+        不支持 ``Iterable[Buffer]`` 和 ``AsyncIterable[Buffer]``，因为文件可能二次验证，需要随机读取文件的一部分，请自行封装成带缓存的 ``filewrap.SupportsRead`` 或者写入临时文件
+
+    :param file: 待上传的数据、文件、路径、链接
+
+        - ``collections.abc.Buffer``: 二进制数据
+        - ``str``: 文件路径或 HTTP 链接
+        - ``os.PathLike``: 文件路径
+        - ``yarl.URL | http_request.SupportsGeturl``: HTTP 链接
+        - ``filewrap.SupportsRead``: 可读的二进制文件对象
+
     :param pid: 上传文件到目录的 id
     :param share_id: 共享 id
     :param filename: 文件名，若为空则自动确定

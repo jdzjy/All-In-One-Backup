@@ -5,7 +5,8 @@ __all__ = [
     "get_id_to_dirnode", "ensure_path", "iterdir", "iterdir_skim", "iter_dirs", 
     "iter_files", "iter_files_skim", "traverse_tree", "traverse_tree_dfs", 
     "traverse_tree_line", "traverse_walk", "search_iter", "share_iterdir", 
-    "share_iter_files", "share_search_iter", "extract_iterdir", "extract_iter_files", 
+    "share_iter_files", "share_traverse_tree_dfs", "share_traverse_tree_line", 
+    "share_search_iter", "extract_iterdir", "extract_iter_files", 
     "iter_3_ancestor_names", "iter_keyed_ids", "iter_keyed_dupfiles", 
 ]
 __doc__ = "这个模块提供了一些和目录信息罗列有关的函数"
@@ -13,8 +14,8 @@ __doc__ = "这个模块提供了一些和目录信息罗列有关的函数"
 from asyncio import create_task, sleep as async_sleep, Task
 from collections import defaultdict
 from collections.abc import (
-    AsyncIterable, AsyncIterator, Callable, Generator, Iterable, 
-    Iterator, Mapping, MutableMapping, Sequence, 
+    AsyncIterable, AsyncIterator, Callable, Coroutine, Generator, 
+    Iterable, Iterator, Mapping, MutableMapping, Sequence, 
 )
 from contextlib import contextmanager
 from concurrent.futures import Future
@@ -256,7 +257,7 @@ def ensure_path[D: dict](
         - 如果为 Callable，则用你所提供的调用，以获取转义后的名字
 
     :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典，如果为 ...，则忽略
-    :param path_already: 如果为 True，则说明 id_to_dirnode 中已经具备构建路径所需要的目录节点，所以不会再去拉取目录节点的信息
+    :param path_already: 如果为 True，则说明 ``id_to_dirnode`` 中已经具备构建路径所需要的目录节点，所以不会再去拉取目录节点的信息
     :param app: 使用指定 app（设备）的接口
     :param async_: 是否异步
     :param request_kwargs: 其它请求参数
@@ -317,7 +318,6 @@ def ensure_path[D: dict](
                                 ok_ids_update(ls_pid)
                     yield Yield(bind(attr))
     elif cid is None or _get_id(cid) < 0:
-        from .iter_nodes import iter_nodes_and_ancestors_by_label
         def gen_step():
             nonlocal attrs
             if not isinstance(attrs, Sequence):
@@ -326,14 +326,27 @@ def ensure_path[D: dict](
                 for attr in attrs:
                     if attr["is_dir"]:
                         id_to_dirnode[attr["id"]] = (attr["name"], attr["parent_id"])
-                yield through(iter_nodes_and_ancestors_by_label(
-                    client, 
-                    {a["parent_id"] for a in attrs}, 
-                    id_to_dirnode=id_to_dirnode, 
-                    max_workers=None, 
-                    async_=async_, # type: ignore
-                    **request_kwargs, 
-                ))
+                pids = {a["parent_id"] for a in attrs}
+                if len(pids) > 3:
+                    from .iter_nodes import iter_nodes_and_ancestors
+                    yield through(iter_nodes_and_ancestors(
+                        client, 
+                        {a["parent_id"] for a in attrs}, 
+                        id_to_dirnode=id_to_dirnode, 
+                        async_=async_, # type: ignore
+                        **request_kwargs, 
+                    ))
+                else:
+                    for pid in pids:
+                        yield get_ancestors(
+                            client, 
+                            pid, 
+                            id_to_dirnode=id_to_dirnode, 
+                            ensure_file=False, 
+                            app=app, 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
                 for attr in attrs:
                     yield Yield(bind(attr))
     else:
@@ -409,7 +422,7 @@ def iterdir(
     suffix: str = "", 
     type: int = 99, 
     order: str = "", 
-    asc: Literal[0, 1] | bool = 1, 
+    asc: Literal["", 0, 1] | bool = 1, 
     min_size: int = 0, 
     max_size: int = 0, 
     show_dir: Literal[0, 1] | bool = 1, 
@@ -443,7 +456,7 @@ def iterdir(
     suffix: str = "", 
     type: int = 99, 
     order: str = "", 
-    asc: Literal[0, 1] | bool = 1, 
+    asc: Literal["", 0, 1] | bool = 1, 
     min_size: int = 0, 
     max_size: int = 0, 
     show_dir: Literal[0, 1] | bool = 1, 
@@ -476,7 +489,7 @@ def iterdir(
     suffix: str = "", 
     type: int = 99, 
     order: str = "", 
-    asc: Literal[0, 1] | bool = 1, 
+    asc: Literal["", 0, 1] | bool = 1, 
     min_size: int = 0, 
     max_size: int = 0, 
     show_dir: Literal[0, 1] | bool = 1, 
@@ -934,7 +947,7 @@ def iter_files(
         - 如果为 False，则使用 `posix_escape_name` 函数对名字进行转义，会把文件名中的 "/" 转换为 "|"
         - 如果为 Callable，则用你所提供的调用，以获取转义后的名字
 
-    :param path_already: 如果为 True，则说明 id_to_dirnode 中已经具备构建路径所需要的目录节点，所以不会再去拉取目录节点的信息
+    :param path_already: 如果为 True，则说明 ``id_to_dirnode`` 中已经具备构建路径所需要的目录节点，所以不会再去拉取目录节点的信息
     :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典
     :param raise_for_changed_count: 分批拉取时，发现总数发生变化后，是否报错
     :param cooldown: 冷却时间，单位为秒。如果为 None，则用默认值（非并发时为 0，并发时为 1/2）
@@ -1002,6 +1015,7 @@ def iter_files(
 def iter_files_skim(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1019,6 +1033,7 @@ def iter_files_skim(
 def iter_files_skim(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1035,6 +1050,7 @@ def iter_files_skim(
 def iter_files_skim(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1051,6 +1067,7 @@ def iter_files_skim(
 
     :param client: 115 客户端或 cookies
     :param cid: 目录 id 或 pickcode
+    :param use_supervision: 如果为 True，则调用 ``client.fs_supervison_list``，虽然稍慢，但会得到更多信息（"is_collect" 和 "type" 等）
     :param with_path: 文件信息中是否要包含 "path" 字段
     :param with_ancestors: 文件信息中是否要包含 "ancestors" 字段
     :param escape: 对文件名进行转义
@@ -1060,7 +1077,7 @@ def iter_files_skim(
         - 如果为 False，则使用 `posix_escape_name` 函数对名字进行转义，会把文件名中的 "/" 转换为 "|"
         - 如果为 Callable，则用你所提供的调用，以获取转义后的名字
 
-    :param path_already: 如果为 True，则说明 id_to_dirnode 中已经具备构建路径所需要的目录节点，所以不会再去拉取目录节点的信息
+    :param path_already: 如果为 True，则说明 ``id_to_dirnode`` 中已经具备构建路径所需要的目录节点，所以不会再去拉取目录节点的信息
     :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典
     :param cooldown: 冷却时间，单位为秒
     :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
@@ -1080,6 +1097,7 @@ def iter_files_skim(
             client, 
             cid, 
             ensure_name=True, 
+            use_supervision=use_supervision, 
             cooldown=cooldown, 
             max_workers=max_workers, 
             app=app, 
@@ -1102,6 +1120,7 @@ def iter_files_skim(
 def traverse_tree(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1118,6 +1137,7 @@ def traverse_tree(
 def traverse_tree(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1133,6 +1153,7 @@ def traverse_tree(
 def traverse_tree(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1148,6 +1169,7 @@ def traverse_tree(
 
     :param client: 115 客户端或 cookies
     :param cid: 目录 id 或 pickcode
+    :param use_supervision: 如果为 True，则调用 ``client.fs_supervison_list``，虽然稍慢，但会得到更多信息（"is_collect" 和 "type" 等）
     :param with_path: 文件信息中是否要包含 "path" 字段
     :param with_ancestors: 文件信息中是否要包含 "ancestors" 字段
     :param escape: 对文件名进行转义
@@ -1179,6 +1201,9 @@ def traverse_tree(
         attr["pickcode"] = to_pickcode(attr["id"], "fa")
         attr["size"] = 0
         attr["sha1"] = ""
+        if use_supervision:
+            attr["is_collect"] = 0
+            attr["type"] = 0
         return attr
     def gen_step():
         files = iter_download_nodes(
@@ -1186,6 +1211,7 @@ def traverse_tree(
             cid, 
             files=True,
             ensure_name=True, 
+            use_supervision=use_supervision, 
             id_to_dirnode=id_to_dirnode, 
             cooldown=cooldown, 
             max_workers=max_workers, 
@@ -1235,6 +1261,7 @@ def traverse_tree_dfs(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
     show_empty_dirs: bool = True, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1252,6 +1279,7 @@ def traverse_tree_dfs(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
     show_empty_dirs: bool = True, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1268,6 +1296,7 @@ def traverse_tree_dfs(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
     show_empty_dirs: bool = True, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1284,6 +1313,7 @@ def traverse_tree_dfs(
     :param client: 115 客户端或 cookies
     :param cid: 目录 id 或 pickcode
     :param show_empty_dirs: 是否输出空目录（即不含文件）
+    :param use_supervision: 如果为 True，则调用 ``client.fs_supervison_list``，虽然稍慢，但会得到更多信息（"is_collect" 和 "type" 等）
     :param with_path: 文件信息中是否要包含 "path" 字段
     :param with_ancestors: 文件信息中是否要包含 "ancestors" 字段
     :param escape: 对文件名进行转义
@@ -1321,6 +1351,9 @@ def traverse_tree_dfs(
         attr["pickcode"] = to_pickcode(attr["id"], "fa")
         attr["size"] = 0
         attr["sha1"] = ""
+        if use_supervision:
+            attr["is_collect"] = 0
+            attr["type"] = 0
         return attr
     def gen_step():
         if not cid:
@@ -1350,6 +1383,7 @@ def traverse_tree_dfs(
                     client, 
                     attr, 
                     show_empty_dirs=show_empty_dirs, 
+                    use_supervision=use_supervision, 
                     with_ancestors=with_ancestors, 
                     with_path=with_path, 
                     escape=escape, 
@@ -1366,6 +1400,7 @@ def traverse_tree_dfs(
             cid, 
             files=True,
             ensure_name=True, 
+            use_supervision=use_supervision, 
             id_to_dirnode=id_to_dirnode, 
             ordered=True, 
             cooldown=cooldown, 
@@ -1620,6 +1655,7 @@ def traverse_tree_line(
 def traverse_walk(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1636,6 +1672,7 @@ def traverse_walk(
 def traverse_walk(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1651,6 +1688,7 @@ def traverse_walk(
 def traverse_walk(
     client: str | PathLike | P115Client, 
     cid: int | str | Mapping = 0, 
+    use_supervision: bool = False, 
     with_ancestors: bool = False, 
     with_path: bool = False, 
     escape: None | bool | Callable[[str], str] = True, 
@@ -1666,8 +1704,9 @@ def traverse_walk(
 
     :param client: 115 客户端或 cookies
     :param cid: 目录 id 或 pickcode
-    :param with_path: 文件信息中是否要包含 "path" 字段
+    :param use_supervision: 如果为 True，则调用 ``client.fs_supervison_list``，虽然稍慢，但会得到更多信息（"is_collect" 和 "type" 等）
     :param with_ancestors: 文件信息中是否要包含 "ancestors" 字段
+    :param with_path: 文件信息中是否要包含 "path" 字段
     :param escape: 对文件名进行转义
 
         - 如果为 None，则不处理；否则，这个函数用来对文件名中某些符号进行转义，例如 "/" 等
@@ -1701,6 +1740,9 @@ def traverse_walk(
         attr["pickcode"] = to_pickcode(attr["id"], "fa")
         attr["size"] = 0
         attr["sha1"] = ""
+        if use_supervision:
+            attr["is_collect"] = 0
+            attr["type"] = 0
         return attr
 
     def gen_step():
@@ -1730,6 +1772,7 @@ def traverse_walk(
                 yield YieldFrom(traverse_walk(
                     client, 
                     attr, 
+                    use_supervision=use_supervision, 
                     with_ancestors=with_ancestors, 
                     with_path=with_path, 
                     escape=escape, 
@@ -1746,6 +1789,7 @@ def traverse_walk(
             cid, 
             files=True,
             ensure_name=True, 
+            use_supervision=use_supervision, 
             id_to_dirnode=id_to_dirnode, 
             ordered=True, 
             cooldown=cooldown, 
@@ -2088,8 +2132,9 @@ def share_iterdir(
         escape = lru_cache(maxsize=None)(escape)
     if isinstance(cid, Mapping):
         cid = cast(int, cid["id"])
-    if client is None:
+    if not client:
         client = P115Client("")
+        app = "web"
     elif isinstance(client, (str, PathLike)):
         client = P115Client(client)
     if app in ("", "web", "desktop", "aps"):
@@ -2387,6 +2432,249 @@ def share_iter_files(
             yield from load_cid(cid)
         else:
             yield from load_cid_snap_first(cid)
+    return run_gen_step_iter(gen_step, async_)
+
+
+@overload
+def share_traverse_tree_dfs(
+    client: str | PathLike | P115Client, 
+    share_code: str, 
+    receive_code: str = "", 
+    cid: int = 0, 
+    full_path: bool = False, 
+    escape: None | Callable[[str], str] = None, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    cooldown: float = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> list[dict]:
+    ...
+@overload
+def share_traverse_tree_dfs(
+    client: str | PathLike | P115Client, 
+    share_code: str, 
+    receive_code: str = "", 
+    cid: int = 0, 
+    full_path: bool = False, 
+    escape: None | Callable[[str], str] = None, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    cooldown: float = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, list[dict]]:
+    ...
+def share_traverse_tree_dfs(
+    client: str | PathLike | P115Client, 
+    share_code: str, 
+    receive_code: str = "", 
+    cid: int = 0, 
+    full_path: bool = False, 
+    escape: None | Callable[[str], str] = None, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    cooldown: float = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> list[dict] | Coroutine[Any, Any, list[dict]]:
+    """分享：深度优先遍历目录树，获取文件或目录节点的信息
+
+    :param client: 115 客户端或 cookies
+    :param cid: 顶层目录的 id，从此开始遍历
+    :param share_code: 分享码或链接
+    :param receive_code: 访问码
+    :param full_path: 输出完整路径
+    :param escape: 对文件名进行转义
+
+        - 如果为 None，则不处理；否则，这个函数用来对文件名中某些符号进行转义，例如 "/" 等
+        - 如果为 Callable，则用你所提供的调用，以获取转义后的名字
+
+    :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典
+    :param cooldown: 冷却时间，单位为秒
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 返回此目录内的文件或目录节点的信息列表
+    """
+    def gen_step():
+        items = yield collect(share_iter_files(
+            client, 
+            share_code=share_code, 
+            receive_code=receive_code, 
+            cid=cid, 
+            id_to_dirnode=id_to_dirnode, 
+            escape=escape, 
+            with_path=full_path, 
+            with_root=False, 
+            cooldown=cooldown, 
+            app=app, 
+            async_=async_, # type: ignore
+            **request_kwargs, 
+        ))
+        items.sort(key=lambda a: a["relpath"])
+        seen: set[str] = set()
+        def supplement(depth, relpath, attr=""):
+            reldir, _, name = relpath.rpartition("/")
+            if isinstance(attr, str):
+                path = attr
+                attr = {
+                    "is_dir": True, 
+                    "name": name, 
+                    "relpath": relpath, 
+                    "depth": depth, 
+                }
+                if full_path:
+                    attr["path"] = path = path.rpartition("/")[0]
+                items.append(attr)
+                seen.add(relpath)
+            else:
+                attr["depth"] = depth
+                path = attr.get("path", "")
+            if reldir in seen:
+                attr["is_last"] = False
+            else:
+                attr["is_last"] = True
+                if reldir:
+                    supplement(depth-1, reldir, path)
+                else:
+                    seen.add("")
+        for attr in reversed(items):
+            supplement(attr["relpath"].count("/") + 1, attr["relpath"], attr)
+        items.sort(key=lambda a: a["relpath"])
+        return items
+    return run_gen_step(gen_step, async_)
+
+
+@overload
+def share_traverse_tree_line(
+    client: str | PathLike | P115Client, 
+    share_code: str, 
+    receive_code: str = "", 
+    cid: int = 0, 
+    with_id: bool = False, 
+    full_path: bool = False, 
+    escape: None | Callable[[str], str] = None, 
+    colored: bool = False, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    cooldown: float = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> Iterator[str]:
+    ...
+@overload
+def share_traverse_tree_line(
+    client: str | PathLike | P115Client, 
+    share_code: str, 
+    receive_code: str = "", 
+    cid: int = 0, 
+    with_id: bool = False, 
+    full_path: bool = False, 
+    escape: None | Callable[[str], str] = None, 
+    colored: bool = False, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    cooldown: float = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> AsyncIterator[str]:
+    ...
+def share_traverse_tree_line(
+    client: str | PathLike | P115Client, 
+    share_code: str, 
+    receive_code: str = "", 
+    cid: int = 0, 
+    with_id: bool = False, 
+    full_path: bool = False, 
+    escape: None | Callable[[str], str] = None, 
+    colored: bool = False, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    cooldown: float = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> Iterator[str] | AsyncIterator[str]:
+    """分享：深度优先遍历目录树，获取文件或目录节点的信息
+
+    .. tip::
+        可以输出类似这样的格式：
+
+            .
+            ├── dir/
+            │   └── file
+            ...
+
+        .. code:: python
+
+            for line in traverse_tree_line(client, top_cid):
+                print(line)
+
+    :param client: 115 客户端或 cookies
+    :param cid: 顶层目录的 id，从此开始遍历
+    :param share_code: 分享码或链接
+    :param receive_code: 访问码
+    :param with_id: 是否同时输出 id
+    :param full_path: 输出完整路径
+    :param escape: 对文件名进行转义
+
+        - 如果为 None，则不处理；否则，这个函数用来对文件名中某些符号进行转义，例如 "/" 等
+        - 如果为 Callable，则用你所提供的调用，以获取转义后的名字
+
+    :param colored: 为文件和目录的添加一些控制字符，以便在命令行呈现醒目的颜色
+    :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典
+    :param cooldown: 冷却时间，单位为秒
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 迭代器，返回此目录内的文件或目录节点的名字，就像 linux 的 tree 命令输出
+    """
+    def gen_step():
+        items = yield share_traverse_tree_dfs(
+            client, 
+            share_code=share_code, 
+            receive_code=receive_code, 
+            cid=cid, 
+            full_path=full_path, 
+            escape=escape, 
+            id_to_dirnode=id_to_dirnode, 
+            cooldown=cooldown, 
+            app=app, 
+            async_=async_, # type: ignore
+            **request_kwargs, 
+        )
+        if with_id:
+            yield Yield(f"{_get_id(cid)} \x1b[36m.\x1b[0m")
+        else:
+            yield Yield("\x1b[36m.\x1b[0m")
+        prefixes: list[str] = []
+        getval = itemgetter("path") if full_path else itemgetter("name")
+        for attr in items:
+            depth: int = attr["depth"]
+            is_last: bool = attr["is_last"]
+            connector = "└── " if is_last else "├── "
+            prefix = "".join(prefixes[:depth-1])
+            if with_id:
+                connector = f"{connector}{attr.get("id", "<NA>")} "
+            is_dir = attr["is_dir"]
+            name = getval(attr)
+            if colored:
+                name = _colored_name(name, is_dir)
+            yield Yield(f"{prefix}{connector}{name}")
+            if is_dir:
+                prefix = "    " if is_last else "│   "
+                try:
+                    prefixes[depth-1] = prefix
+                except IndexError:
+                    prefixes.append(prefix)
     return run_gen_step_iter(gen_step, async_)
 
 

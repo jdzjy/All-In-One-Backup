@@ -698,6 +698,7 @@ def get_attr(
     id: int | str = 0, 
     skim: bool = False, 
     ensure_parent_id: bool = False, 
+    app: str = "web", 
     *, 
     async_: Literal[False] = False, 
     **request_kwargs, 
@@ -709,6 +710,7 @@ def get_attr(
     id: int | str = 0, 
     skim: bool = False, 
     ensure_parent_id: bool = False, 
+    app: str = "web", 
     *, 
     async_: Literal[True], 
     **request_kwargs, 
@@ -719,6 +721,7 @@ def get_attr(
     id: int | str = 0, 
     skim: bool = False, 
     ensure_parent_id: bool = False, 
+    app: str = "web", 
     *, 
     async_: Literal[False, True] = False, 
     **request_kwargs, 
@@ -729,6 +732,7 @@ def get_attr(
     :param id: 文件或目录的 id 或 pickcode
     :param skim: 是否获取简要信息（可避免风控）
     :param ensure_parent_id: 确保一定有 ``parent_id`` 字段
+    :param app: 使用指定 app（设备）的接口
     :param async_: 是否异步
     :param request_kwargs: 其它请求参数
 
@@ -750,11 +754,19 @@ def get_attr(
                     "is_dir": True, 
                 }
             if ensure_parent_id:
-                resp = yield client.fs_supervision(
-                    client.to_pickcode(id), 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
+                if app in ("", "web", "desktop", "aps"):
+                    resp = yield client.fs_supervision(
+                        client.to_pickcode(id), 
+                        async_=async_, 
+                        **request_kwargs, 
+                    )
+                else:
+                    resp = yield client.fs_supervision_app(
+                        client.to_pickcode(id), 
+                        app=app, 
+                        async_=async_, 
+                        **request_kwargs, 
+                    )
                 check_response(resp)
                 info = resp["data"]
                 if not info["file_name"]:
@@ -823,9 +835,14 @@ def get_attr(
                     "thumb": "", 
                     "type": 0, 
                 }
-            resp = yield client.fs_file(id, async_=async_, **request_kwargs)
-            check_response(resp)
-            return normalize_attr_web(resp["data"][0])
+            if app in ("", "web", "desktop", "aps"):
+                resp = yield client.fs_file(id, async_=async_, **request_kwargs)
+                check_response(resp)
+                return normalize_attr_web(resp["data"][0])
+            else:
+                resp = yield client.fs_file_app(id, app=app, async_=async_, **request_kwargs)
+                check_response(resp)
+                return normalize_attr_app(resp["data"])
     return run_gen_step(gen_step, async_)
 
 
