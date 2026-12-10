@@ -21,8 +21,9 @@ from inspect import isawaitable
 from operator import itemgetter
 from os import fsdecode, isatty, PathLike
 from pathlib import Path, PurePath
+from posixpath import basename
 from re import compile as re_compile, Match, MULTILINE
-from string import digits
+from string import digits, printable
 from threading import Lock
 from time import time
 from typing import cast, overload, Any, Final, Literal, Self
@@ -81,6 +82,7 @@ _default_code_verifier = "0" * 64
 _default_code_challenge = b64encode(md5(b"0" * 64).digest()).decode()
 _default_code_challenge_method = "md5"
 _app_version = "36.2.28"
+_default_search_value = " ".join(printable)
 
 
 def content_maybe_decrypt(content: Buffer, /) -> Buffer:
@@ -245,6 +247,9 @@ def check_response(resp: dict | Awaitable[dict], /) -> dict | Coroutine[Any, Any
                 # {"state": false, "errno": 1001, "error": "参数错误"}
                 case 1001:
                     throw(errno.EINVAL, resp)
+                # {"state": false, "errno": 2002, "error": "文件内含违规内容，不支持预览！"}
+                case 2002:
+                    throw(errno.EACCES, resp)
                 # {"state": false, "errno": 10004, "error": "错误的链接"}
                 case 10004:
                     throw(errno.EINVAL, resp)
@@ -271,7 +276,7 @@ def check_response(resp: dict | Awaitable[dict], /) -> dict | Coroutine[Any, Any
                 # {"state": false, "errno": 31003, "error": "文件不存在或已删除。"}
                 # {"state": false, "errno": 50015, "error": "文件不存在或已删除。"}
                 # {"state": false, "errno": 70005, "error": "文件不存在或已删除"}
-                # {"state": false, "errno": 70008, "error": "文件不存在或已删除"}
+                # {"state": false, "errno": 70008, "error": "文档未上传完整，请上传完成后再查看"}
                 # {"state": false, "errno": 90008, "error": "文件（夹）不存在或已经删除。"}
                 # {"state": false, "errno": 430004, "error": "文件（夹）不存在或已删除。"}
                 case 20013 | 20018 | 31003 | 50015 | 70005 | 70008 | 90008 | 430004:
@@ -309,6 +314,9 @@ def check_response(resp: dict | Awaitable[dict], /) -> dict | Coroutine[Any, Any
                 # {"state": false, "errno": 70004, "error": "文件上传不完整"}
                 case 70004:
                     throw(errno.EISDIR, resp)
+                # {"state": false, "errno": 70010, "error": "该文件无法预览！"}
+                case 70010:
+                    throw(errno.EINVAL, resp)
                 # {"state": false, "errno": 91002, "error": "不能将文件复制到自身或其子目录下。"}
                 case 91002:
                     throw(errno.ENOTSUP, resp)
@@ -2898,7 +2906,7 @@ class P115OpenClient(ClientRequestMixin):
     @overload
     def download_url(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         strict: bool = True, 
         is_video: bool = False, 
@@ -2911,7 +2919,7 @@ class P115OpenClient(ClientRequestMixin):
     @overload
     def download_url(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         strict: bool = True, 
         is_video: bool = False, 
@@ -2923,7 +2931,7 @@ class P115OpenClient(ClientRequestMixin):
         ...
     def download_url(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         strict: bool = True, 
         is_video: bool = False, 
@@ -3014,6 +3022,52 @@ class P115OpenClient(ClientRequestMixin):
                 f"no such pickcode: {pickcode!r}, with response {resp}", 
             )
         return run_gen_step(gen_step, async_)
+
+    @overload
+    def download_url_video(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> P115URL:
+        ...
+    @overload
+    def download_url_video(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, P115URL]:
+        ...
+    def download_url_video(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> P115URL | Coroutine[Any, Any, P115URL]:
+        """获取视频的下载链接，仅允许视频
+
+        :param client: 115 客户端或 cookies
+        :param pickcode: 提取码或者 id
+        :param app: 使用指定 app（设备）的接口
+        :param async_: 是否异步
+        :param request_kwargs: 其它请求参数
+
+        :return: 链接
+        """
+        return self.download_url_open(
+            pickcode, 
+            user_agent=user_agent, 
+            is_video=True, 
+            async_=async_, 
+            **request_kwargs, 
+        )
 
     @overload
     def download_urls(
@@ -3650,7 +3704,7 @@ class P115OpenClient(ClientRequestMixin):
     @overload
     def fs_search(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
         *, 
@@ -3661,7 +3715,7 @@ class P115OpenClient(ClientRequestMixin):
     @overload
     def fs_search(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
         *, 
@@ -3671,7 +3725,7 @@ class P115OpenClient(ClientRequestMixin):
         ...
     def fs_search(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
         *, 
@@ -3683,7 +3737,7 @@ class P115OpenClient(ClientRequestMixin):
         GET https://proapi.115.com/open/ufile/search
 
         .. attention::
-            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，则会报错
 
         .. attention::
             最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
@@ -3766,6 +3820,8 @@ class P115OpenClient(ClientRequestMixin):
             "aid": 1, "cid": 0, "limit": 1150, "offset": 0, 
             "show_dir": 1, **payload, 
         }
+        if not payload.get("search_value", "").strip():
+            payload["search_value"] = _default_search_value
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -4825,6 +4881,7 @@ class P115OpenClient(ClientRequestMixin):
     clouddownload_task_list_open = clouddownload_task_list
     clouddownload_torrent_open = clouddownload_torrent
     download_url_open = download_url
+    download_url_video_open = download_url_video
     download_urls_open = download_urls
     download_url_info_open = download_url_info
     fs_copy_open = fs_copy
@@ -8867,7 +8924,7 @@ class P115Client(P115OpenClient):
     @overload
     def download_url(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         strict: bool = True, 
         is_video: bool = False, 
@@ -8881,7 +8938,7 @@ class P115Client(P115OpenClient):
     @overload
     def download_url(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         strict: bool = True, 
         is_video: bool = False, 
@@ -8894,7 +8951,7 @@ class P115Client(P115OpenClient):
         ...
     def download_url(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         strict: bool = True, 
         is_video: bool = False, 
@@ -9074,36 +9131,166 @@ class P115Client(P115OpenClient):
         return run_gen_step(gen_step, async_)
 
     @overload
+    def download_url_doc(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        app: str = "web", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> P115URL:
+        ...
+    @overload
+    def download_url_doc(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        app: str = "web", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, P115URL]:
+        ...
+    def download_url_doc(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        app: str = "web", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> P115URL | Coroutine[Any, Any, P115URL]:
+        """获取文档的下载链接，最大支持 200 MB
+
+        :param pickcode: 提取码或者 id
+        :param user_agent: 下载链接的请求头中的 User-Agent
+        :param app: 使用指定 app（设备）的接口
+        :param async_: 是否异步
+        :param request_kwargs: 其它请求参数
+
+        :return: 链接
+        """
+        def gen_step():
+            is_web = app in ("", "web", "desktop", "aps")
+            if is_web:
+                fs_document: Callable = self.fs_document
+            else:
+                fs_document = self.fs_document_app
+                request_kwargs["app"] = app
+                request_kwargs["user_agent"] = user_agent
+            resp = yield fs_document(
+                self.to_pickcode(pickcode), 
+                async_=async_, 
+                **request_kwargs, 
+            )
+            resp["is_download"] = True
+            if resp.get("file_url"):
+                resp["state"] = True
+            check_response(resp)
+            if is_web:
+                return P115URL(
+                    resp["file_url"], 
+                    name=resp["file_name"], 
+                    size=int(resp["file_size"]), 
+                )
+            else:
+                info = resp["data"]
+                return P115URL(
+                    info["down_url"], 
+                    name=info["file_name"], 
+                    size=int(info["file_size"]), 
+                    headers=resp.get("headers"), 
+                )
+        return run_gen_step(gen_step, async_)
+
+    @overload
+    def download_url_image(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> P115URL:
+        ...
+    @overload
+    def download_url_image(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, P115URL]:
+        ...
+    def download_url_image(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> P115URL | Coroutine[Any, Any, P115URL]:
+        """获取图片的下载链接
+
+        :param pickcode: 提取码
+        :param user_agent: 下载链接的请求头中的 User-Agent
+        :param async_: 是否异步
+        :param request_kwargs: 其它请求参数
+
+        :return: 链接
+        """
+        def gen_step():
+            resp = yield self.fs_image(
+                self.to_pickcode(pickcode), 
+                user_agent=user_agent, 
+                async_=async_, 
+                **request_kwargs, 
+            )
+            resp["is_download"] = True
+            check_response(resp)
+            info = resp["data"]
+            return P115URL(
+                info["source_url"], 
+                name=info["file_name"], 
+                sha1=info["file_sha1"], 
+                thumb=info["origin_url"], 
+                headers=resp.get("headers"), 
+            )
+        return run_gen_step(gen_step, async_)
+
+    @overload
     def download_url_music(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         app: str = "web", 
         *, 
         async_: Literal[False] = False, 
         **request_kwargs, 
-    ) -> str:
+    ) -> P115URL:
         ...
     @overload
     def download_url_music(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         app: str = "web", 
         *, 
         async_: Literal[True], 
         **request_kwargs, 
-    ) -> Coroutine[Any, Any, str]:
+    ) -> Coroutine[Any, Any, P115URL]:
         ...
     def download_url_music(
         self, 
-        pickcode: int | str, 
+        pickcode: str | int, 
         /, 
         app: str = "web", 
         *, 
         async_: Literal[False, True] = False, 
         **request_kwargs, 
-    ) -> str | Coroutine[Any, Any, str]:
+    ) -> P115URL | Coroutine[Any, Any, P115URL]:
         """获取音乐文件的下载链接
 
         :param pickcode: 提取码
@@ -9118,14 +9305,71 @@ class P115Client(P115OpenClient):
                 fs_music: Callable = self.fs_music
             else:
                 fs_music = self.fs_music_app
+                request_kwargs["app"] = app
             resp = yield fs_music(
                 self.to_pickcode(pickcode), 
                 async_=async_, 
                 **request_kwargs, 
             )
+            resp["is_download"] = True
             check_response(resp)
-            return resp["url"]
+            url = resp["url"]
+            return P115URL(
+                url, 
+                name=unquote(basename(urlsplit(url).path)), 
+            )
         return run_gen_step(gen_step, async_)
+
+    @overload
+    def download_url_video(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        app: str = "android", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> P115URL:
+        ...
+    @overload
+    def download_url_video(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        app: str = "android", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, P115URL]:
+        ...
+    def download_url_video(
+        self, 
+        pickcode: str | int, 
+        user_agent: str = "", 
+        app: str = "android", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> P115URL | Coroutine[Any, Any, P115URL]:
+        """获取视频的下载链接，仅允许视频
+
+        :param client: 115 客户端或 cookies
+        :param pickcode: 提取码或者 id
+        :param user_agent: 下载链接的请求头中的 User-Agent
+        :param app: 使用指定 app（设备）的接口
+        :param async_: 是否异步
+        :param request_kwargs: 其它请求参数
+
+        :return: 链接
+        """
+        return self.download_url(
+            pickcode, 
+            user_agent=user_agent, 
+            is_video=True, 
+            app=app, 
+            async_=async_, 
+            **request_kwargs, 
+        )
 
     @overload
     def download_urls(
@@ -9279,6 +9523,9 @@ class P115Client(P115OpenClient):
 
             如果 ``app`` 为 "chrome"，则仅支持 ``aid=1`` 的提取码获取下载链接（以前是不限制 aid 的，这样甚至可以获取已经删除的文件的下载链接）；否则，还支持 ``aid=12`` 的下载链接。
 
+        .. note::
+            这个接口甚至可以用来获取文件信息，基本相当于 ``P115Client.fs_file_skim()`` 但慢得多
+
         .. attention::
             尽量不要尝试对已经删除的文件获取下载链接，不仅会失败，还容易触发风控
 
@@ -9344,8 +9591,9 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
         method: str = "POST", 
         *, 
         async_: Literal[False] = False, 
@@ -9357,8 +9605,9 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
         method: str = "POST", 
         *, 
         async_: Literal[True], 
@@ -9369,8 +9618,9 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
         method: str = "POST", 
         *, 
         async_: Literal[False, True] = False, 
@@ -9389,13 +9639,25 @@ class P115Client(P115OpenClient):
         .. attention::
             获取的链接和下载时要保持一致的 "user-agent" 请求头，且获取时返回的 "set-cookie" 响应头要在下载时提供
 
+        .. tip::
+            可以获取单个文件或目录的信息，但不含 "parent_id"，最好只用于目录，如果是文件耗时会稍久
+
+        .. todo:
+            有个 bug 待官方修复：电脑客户端用 POST 请求，和 web 端 GET 请求的处理逻辑不一致
+
+            1. 如果指定 local=0&dl=1，没有 file_url_302 字段，而 GET 请求是有的，可以用于 302 重定向
+            2. 如果指定 local=1，获取的下载链接里面有 f=3，但响应头中没有 set-cookie，导致链接根本打不开，而 web 端 GET 请求时，f=1，就不用管 set-cookie
+
         :payload:
             - pickcode: str
-            - dl: int = 0 💡 如果不为 0，则需要从响应中提取 "file_url_302" 字段，得到一个链接（只能被访问一次，但无需 cookies），然后访问此链接，才能从中获得最终的下载链接
+            - local: 0 | 1 = 1
+            - dl: 0 | 1 = 0 💡 （``local=0``时）如果不为 0，则需要从响应中提取 "file_url_302" 字段，得到一个链接（只能被访问一次，但无需 cookies），然后访问此链接，才能从中获得最终的下载链接
+            - from_play: 0 | 1 = <default>
         """
         api = complete_url("/files/download", base_url=base_url)
         if not isinstance(payload, dict):
             payload = {"pickcode": self.to_pickcode(payload)}
+        payload.setdefault("local", local)
         headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
         if user_agent is None:
             headers.setdefault("user-agent", "")
@@ -9640,6 +9902,95 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def extract_cancel(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def extract_cancel(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def extract_cancel(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """取消 解压缩到目录 任务
+
+        POST https://webapi.115.com/files/cancel_extract_task
+
+        :payload:
+            - extract_id: str
+        """
+        api = complete_url("/files/cancel_extract_task", base_url=base_url)
+        if isinstance(payload, (int, str)):
+            payload = {"extract_id": payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def extract_cancel_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com",         
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def extract_cancel_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com",         
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def extract_cancel_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com",         
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """取消 解压缩到目录 任务
+
+        POST https://proapi.115.com/{app}/2.0/ufile/cancel_extract_task
+
+        :payload:
+            - extract_id: str
+        """
+        api = complete_url("/2.0/ufile/cancel_extract_task", base_url=base_url, app=app)
+        if isinstance(payload, (int, str)):
+            payload = {"extract_id": payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def extract_download_url(
         self, 
         /, 
@@ -9766,7 +10117,7 @@ class P115Client(P115OpenClient):
         :payload:
             - pick_code: str
             - full_name: str
-            - dl: int = <default>
+            - dl: 0 | 1 = <default>
         """
         api = complete_url("/2.0/ufile/extract_down_file", base_url=base_url, app=app)
         headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
@@ -9822,6 +10173,7 @@ class P115Client(P115OpenClient):
         :payload:
             - pick_code: str
             - full_name: str
+            - dl: 0 | 1 = 0 💡 如果不为 0，则需要从响应中提取 "file_url_302" 字段，得到一个链接（只能被访问一次，但无需 cookies），然后访问此链接，才能从中获得最终的下载链接
         """
         api = complete_url("/files/extract_down_file", base_url=base_url)
         headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
@@ -10792,7 +11144,7 @@ class P115Client(P115OpenClient):
     @overload
     def fs_by_sha1s_app(
         self, 
-        payload: str | dict, 
+        payload: str | Iterable[str] | dict, 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -10804,7 +11156,7 @@ class P115Client(P115OpenClient):
     @overload
     def fs_by_sha1s_app(
         self, 
-        payload: str | dict, 
+        payload: str | Iterable[str] | dict, 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -10815,7 +11167,7 @@ class P115Client(P115OpenClient):
         ...
     def fs_by_sha1s_app(
         self, 
-        payload: str | dict, 
+        payload: str | Iterable[str] | dict, 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -10825,7 +11177,10 @@ class P115Client(P115OpenClient):
     ) -> dict | Coroutine[Any, Any, dict]:
         """搜寻 sha1 获取对应 id
 
-        GET https://proapi.115.com/{app}/2.0/ufile/get_by_sha1s
+        POST https://proapi.115.com/{app}/2.0/ufile/get_by_sha1s
+
+        .. note::
+            更多的 sha1 意味着更久的等待时间，尽量限制在 10,000 以下，推荐值 1,000
 
         :payload:
             - sha1s: str 💡 文件的 SHA1 摘要值，多个用逗号 "," 隔开
@@ -10838,6 +11193,8 @@ class P115Client(P115OpenClient):
         api = complete_url("/2.0/ufile/get_by_sha1s", base_url=base_url, app=app)
         if isinstance(payload, str):
             payload = {"sha1s": payload}
+        elif not isinstance(payload, dict):
+            payload = {f"sha1s[{i}]": sha for i, sha in enumerate(payload)}
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -11988,7 +12345,7 @@ class P115Client(P115OpenClient):
             最大支持 200 MB 的文件，可无限次打开，且不锁 "user-agent"
 
         .. note::
-            即使文件格式不正确或者是一个目录，也可返回一些信息（包括 parent_id）
+            即使文件格式不正确或者是一个目录，也可返回一些信息（含 "parent_id"），堪比 ``P115Client.fs_supervison()``，但如果成功，反而得不到完整信息
 
         :payload:
             - pickcode: str
@@ -12006,6 +12363,7 @@ class P115Client(P115OpenClient):
         payload: int | str | dict, 
         /, 
         app: str = "android", 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
         *, 
         async_: Literal[False] = False, 
@@ -12018,6 +12376,7 @@ class P115Client(P115OpenClient):
         payload: int | str | dict, 
         /, 
         app: str = "android", 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
         *, 
         async_: Literal[True], 
@@ -12029,6 +12388,7 @@ class P115Client(P115OpenClient):
         payload: int | str | dict, 
         /, 
         app: str = "android", 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
         *, 
         async_: Literal[False, True] = False, 
@@ -12052,6 +12412,16 @@ class P115Client(P115OpenClient):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
             payload = {"pickcode": self.to_pickcode(payload)}
+        headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
+        if user_agent is None:
+            headers.setdefault("user-agent", "")
+        else:
+            headers["user-agent"] = user_agent
+        def parse(_, content: bytes, /) -> dict:
+            json = json_maybe_decrypt_loads(content)
+            json["headers"] = headers
+            return json
+        request_kwargs.setdefault("parse", parse)
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -12595,7 +12965,7 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/files
 
         .. attention::
-            此接口被风控，此域名下的大量接口都会被风控，但重新登录可能恢复（多次登录必定不能恢复，即使更换设备）
+            此接口被风控，此域名下的大量接口都会被风控，重新登录可能恢复，但大概率此时之后登录的任何设备，在此接口上都仍在风控
 
         .. hint::
             指定如下条件中任一，且 cur = 0 （默认），即可遍历搜索所在目录树
@@ -14935,13 +15305,21 @@ class P115Client(P115OpenClient):
             - file_ids: int | str 💡 文件 id，多个用逗号 "," 隔开
             - offset: int = 0
             - limit: int = <default>
-            - type: int = <default>
+            - type: int = 6 💡 类型
+            - sort: str = <default> 💡 排序依据
+
+                - 名称: "name"
+                - 添加时间: "create_time"
+                - 修改时间: "update_time"
+
+            - order: "asc" | "desc" = <default> 💡 排序顺序："asc"(升序), "desc"(降序)
         """
         api = complete_url("/history/renamelist", base_url=base_url)
         if isinstance(payload, (int, str)):
             payload = {"file_ids": str(payload)}
         elif not isinstance(payload, dict):
             payload = {"file_ids": ",".join(map(str, payload))}
+        payload.setdefault("type", "6")
         return self.request(url=api, method=method, payload=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -15116,6 +15494,8 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
+        local: Literal[0, 1] = 1, 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[False] = False, 
@@ -15127,6 +15507,8 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
+        local: Literal[0, 1] = 1, 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[True], 
@@ -15137,6 +15519,8 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
+        local: Literal[0, 1] = 1, 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[False, True] = False, 
@@ -15153,12 +15537,24 @@ class P115Client(P115OpenClient):
             - pickcode: str  💡 同 ``pick_code``，优先级较高
             - pick_code: str 💡 同 ``pickcode``
             - share_id: int | str = <default>
+            - local: 0 | 1 = 1
         """
         api = complete_url("/files/image", base_url=base_url)
         if isinstance(payload, str):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
             payload = {"pickcode": self.to_pickcode(payload)}
+        payload.setdefault("local", local)
+        headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
+        if user_agent is None:
+            headers.setdefault("user-agent", "")
+        else:
+            headers["user-agent"] = user_agent
+        def parse(_, content: bytes, /) -> dict:
+            json = json_maybe_decrypt_loads(content)
+            json["headers"] = headers
+            return json
+        request_kwargs.setdefault("parse", parse)
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -16769,7 +17165,7 @@ class P115Client(P115OpenClient):
     ) -> dict | Coroutine[Any, Any, dict]:
         """获取音乐信息
 
-        GET https://proapi.115.com/{app}/music/audioplay
+        GET https://proapi.115.com/{app}/audio/audioplay
 
         .. note::
             只支持音频，不然则会报错。获取的下载链接只能同时打开 4 次，但不锁 "user-agent"。
@@ -16782,7 +17178,7 @@ class P115Client(P115OpenClient):
             - share_id: int | str = 0
             - play_origin: 0 | 1 = 1
         """
-        api = complete_url("/music/audioplay", base_url=base_url, app=app)
+        api = complete_url("/audio/audioplay", base_url=base_url, app=app)
         if isinstance(payload, str):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
@@ -16841,6 +17237,54 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_music_file_exist2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_file_exist2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_file_exist2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """检查音乐文件是否存在
+
+        GET https://webapi.115.com/files/audio_file_exist
+
+        :payload:
+            - pickcode: str 💡 提取码
+            - topic_id: int = <default>
+            - music_id: int = <default>
+            - download: int = <default>
+        """
+        api = complete_url("/files/audio_file_exist", base_url=base_url)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_music_fond_list(
         self, 
         /, 
@@ -16873,6 +17317,41 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/files/music_fond_list
         """
         api = complete_url("/files/music_fond_list", base_url=base_url)
+        return self.request(url=api, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_fond_list2(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_fond_list2(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_fond_list2(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列星标听单
+
+        GET https://webapi.115.com/files/audio_fond_list
+        """
+        api = complete_url("/files/audio_fond_list", base_url=base_url)
         return self.request(url=api, async_=async_, **request_kwargs)
 
     @overload
@@ -16911,6 +17390,44 @@ class P115Client(P115OpenClient):
         GET https://proapi.115.com/{app}/music/music_fond_list
         """
         api = complete_url("/music/music_fond_list", base_url=base_url, app=app)
+        return self.request(url=api, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_fond_list_app2(
+        self, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_fond_list_app2(
+        self, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_fond_list_app2(
+        self, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列星标听单
+
+        GET https://proapi.115.com/{app}/audio/audio_fond_list
+        """
+        api = complete_url("/audio/audio_fond_list", base_url=base_url, app=app)
         return self.request(url=api, async_=async_, **request_kwargs)
 
     @overload
@@ -16959,6 +17476,147 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_music_fond_set2(
+        self, 
+        payload: int | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_fond_set2(
+        self, 
+        payload: int | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_fond_set2(
+        self, 
+        payload: int | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """给听单加减星标
+
+        POST https://webapi.115.com/files/audio_topic_fond
+
+        :payload:
+            - topic_id: int
+            - fond: 0 | 1 = 1
+        """
+        api = complete_url("/files/audio_topic_fond", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"topic_id": payload}
+        payload.setdefault("fond", 1)
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_fond_set_app(
+        self, 
+        payload: int | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_fond_set_app(
+        self, 
+        payload: int | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_fond_set_app(
+        self, 
+        payload: int | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """给听单加减星标
+
+        POST https://proapi.115.com/{app}/music/music_topic_fond
+
+        :payload:
+            - topic_id: int
+            - fond: 0 | 1 = 1
+        """
+        api = complete_url("/music/music_topic_fond", base_url=base_url, app=app)
+        if isinstance(payload, int):
+            payload = {"topic_id": payload}
+        payload.setdefault("fond", 1)
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_fond_set_app2(
+        self, 
+        payload: int | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_fond_set_app2(
+        self, 
+        payload: int | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_fond_set_app2(
+        self, 
+        payload: int | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """给听单加减星标
+
+        POST https://proapi.115.com/{app}/audio/audio_topic_fond
+
+        :payload:
+            - topic_id: int
+            - fond: 0 | 1 = 1
+        """
+        api = complete_url("/audio/audio_topic_fond", base_url=base_url, app=app)
+        if isinstance(payload, int):
+            payload = {"topic_id": payload}
+        payload.setdefault("fond", 1)
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_music_include_list(
         self, 
         payload: int | dict = 0, 
@@ -17000,6 +17658,53 @@ class P115Client(P115OpenClient):
             - order: str = "user_etime"
         """
         api = complete_url("/files/include_music_list", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"offset": payload}
+        payload = {"asc": 0, "limit": 1150, "order": "user_etime", **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_include_list2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_include_list2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_include_list2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """包含音乐的目录列表（专属文件）
+
+        GET https://webapi.115.com/files/include_audio_list
+
+        :payload:
+            - asc: 0 | 1 = 0
+            - limit: int = 1150
+            - offset: int = 0
+            - order: str = "user_etime"
+        """
+        api = complete_url("/files/include_audio_list", base_url=base_url)
         if isinstance(payload, int):
             payload = {"offset": payload}
         payload = {"asc": 0, "limit": 1150, "order": "user_etime", **payload}
@@ -17056,6 +17761,56 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_music_include_list_app2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_include_list_app2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_include_list_app2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """包含音乐的目录列表（专属文件）
+
+        GET https://proapi.115.com/{app}/audio/include_audio_list
+
+        :payload:
+            - asc: 0 | 1 = 0
+            - limit: int = 1150
+            - offset: int = 0
+            - order: str = "user_etime"
+        """
+        api = complete_url("/audio/include_audio_list", base_url=base_url, app=app)
+        if isinstance(payload, int):
+            payload = {"offset": payload}
+        payload = {"asc": 0, "limit": 1150, "order": "user_etime", **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_music_info(
         self, 
         payload: int | str | dict, 
@@ -17098,6 +17853,55 @@ class P115Client(P115OpenClient):
             - lrc: 0 | 1 = <default>
         """
         api = complete_url("/files/music_info", base_url=base_url)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_info2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_info2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_info2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取音乐封面等信息
+
+        GET https://webapi.115.com/files/audio_info
+
+        .. note::
+            调用此接口后，可能返回失败信息 ``{"state": false}``，后台会默默处理，等会再调用或许就能成功。无论是否音频，都能产生一条【最近操作】的【浏览音频】记录
+
+        :payload:
+            - pickcode: str 💡 提取码
+            - lrc: 0 | 1 = <default>
+        """
+        api = complete_url("/files/audio_info", base_url=base_url)
         if isinstance(payload, str):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
@@ -17153,6 +17957,54 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_music_info_app2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_info_app2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_info_app2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取音乐封面等信息
+
+        GET https://proapi.115.com/{app}/audio/audiodetail
+
+        :payload:
+            - pickcode: str 💡 提取码
+        """
+        api = complete_url("/audio/audiodetail", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_music_list(
         self, 
         payload: int | dict = 1, 
@@ -17193,6 +18045,52 @@ class P115Client(P115OpenClient):
             - limit: int = 1150
         """
         api = complete_url("/files/music_list", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"topic_id": payload}
+        payload = {"start": 0, "limit": 1150, "topic_id": 1, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_list2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_list2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_list2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列听单中的文件
+
+        GET https://webapi.115.com/files/audio_list
+
+        :payload:
+            - topic_id: int = 1 💡 听单 id。-1:星标 1:最近听过 2:最近接收
+            - start: int = 0
+            - limit: int = 1150
+        """
+        api = complete_url("/files/audio_list", base_url=base_url)
         if isinstance(payload, int):
             payload = {"topic_id": payload}
         payload = {"start": 0, "limit": 1150, "topic_id": 1, **payload}
@@ -17248,6 +18146,55 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_music_list_app2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_list_app2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_list_app2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列听单中的文件
+
+        GET https://proapi.115.com/{app}/audio/audio_list
+
+        :payload:
+            - topic_id: int = 1 💡 听单 id。-1:星标 1:最近听过 2:最近接收
+            - start: int = 0
+            - limit: int = 1150
+        """
+        api = complete_url("/audio/audio_list", base_url=base_url, app=app)
+        if isinstance(payload, int):
+            payload = {"topic_id": payload}
+        payload = {"start": 0, "limit": 1150, "topic_id": 1, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_music_new(
         self, 
         payload: int | dict = 1, 
@@ -17289,6 +18236,53 @@ class P115Client(P115OpenClient):
             - limit: int = 1150
         """
         api = complete_url("/files/musicnew", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"topic_id": payload}
+        payload = {"start": 0, "limit": 1150, "type": 0, "topic_id": 1, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_new2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_new2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_new2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列听单或听单中的文件
+
+        GET https://webapi.115.com/files/audionew
+
+        :payload:
+            - topic_id: int = 1 💡 听单 id。-1:星标 1:最近听过 2:最近接收
+            - type: 0 | 1 = 0   💡 类型：0:文件 1:目录
+            - start: int = 0
+            - limit: int = 1150
+        """
+        api = complete_url("/files/audionew", base_url=base_url)
         if isinstance(payload, int):
             payload = {"topic_id": payload}
         payload = {"start": 0, "limit": 1150, "type": 0, "topic_id": 1, **payload}
@@ -17337,6 +18331,54 @@ class P115Client(P115OpenClient):
             - type: 0 | 1 = 0   💡 类型：0:文件 1:目录
         """
         api = complete_url("/music/musicnew", base_url=base_url, app=app)
+        if isinstance(payload, int):
+            payload = {"topic_id": payload}
+        payload = {"type": 0, "topic_id": 1, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_new_app2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_new_app2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_new_app2(
+        self, 
+        payload: int | dict = 1, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列听单或听单中的文件
+
+        GET https://proapi.115.com/{app}/audio/audionew
+
+        :payload:
+            - topic_id: int = 1 💡 听单 id。-1:星标 1:最近听过 2:最近接收
+            - type: 0 | 1 = 0   💡 类型：0:文件 1:目录
+        """
+        api = complete_url("/audio/audionew", base_url=base_url, app=app)
         if isinstance(payload, int):
             payload = {"topic_id": payload}
         payload = {"type": 0, "topic_id": 1, **payload}
@@ -17396,6 +18438,59 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_music_set2(
+        self, 
+        payload: int | str | Iterable[int | str] | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_set2(
+        self, 
+        payload: int | str | Iterable[int | str] | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_set2(
+        self, 
+        payload: int | str | Iterable[int | str] | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """从听单添加或移除音乐，或者给音乐加减星标
+
+        POST https://webapi.115.com/files/audio
+
+        .. caution::
+            文件超过500MB，暂不支持添加到我听
+
+        :payload:
+            - file_id: int      💡 文件 id，多个用逗号 "," 隔开（op 为 "add" 和 "delete" 时需要）
+            - music_id: int = 1 💡 音乐 id（op 为 "fond" 时需要）
+            - topic_id: int = 1 💡 听单 id，默认为【最近听过】
+            - op: str = "add"   💡 操作类型："add": 添加到听单, "delete": 从听单删除, "fond": 设置星标
+            - fond: 0 | 1 = 1   💡 是否星标（op 为 "fond" 时需要），这个星标和 music_id 有关，和 file_id 无关
+        """
+        api = complete_url("/files/audio", base_url=base_url)
+        if isinstance(payload, (int, str)):
+            payload = {"file_id": payload}
+        elif not isinstance(payload, dict):
+            payload = {"file_id": ",".join(map(str, payload))}
+        payload = {"op": "add", "fond": 1, "music_id": 1, "topic_id": 1, **payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_music_status(
         self, 
         payload: int | str | dict, 
@@ -17438,6 +18533,127 @@ class P115Client(P115OpenClient):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
             payload = {"pickcode": self.to_pickcode(payload)}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_status2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_status2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_status2(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """音乐状态
+
+        GET https://webapi.115.com/files/audio_status
+
+        :payload:
+            - pickcode: str 💡 提取码
+        """
+        api = complete_url("/files/audio_status", base_url=base_url)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_topic_list(
+        self, 
+        payload: dict = {}, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_topic_list(
+        self, 
+        payload: dict = {}, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_topic_list(
+        self, 
+        payload: dict = {}, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列听单
+
+        GET https://webapi.115.com/files/music_topic
+        """
+        api = complete_url("/files/music_topic", base_url=base_url)
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_topic_list2(
+        self, 
+        payload: dict = {}, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_topic_list2(
+        self, 
+        payload: dict = {}, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_topic_list2(
+        self, 
+        payload: dict = {}, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列听单
+
+        GET https://webapi.115.com/files/audio_topic
+        """
+        api = complete_url("/files/audio_topic", base_url=base_url)
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -17485,6 +18701,56 @@ class P115Client(P115OpenClient):
             - hidden: 0 | 1 = 0
         """
         api = complete_url("/files/music_topic_listnew", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"start": payload}
+        payload = {"fond": 0, "hidden": 0, "limit": 1150, "start": 0, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_topic_listnew2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_topic_listnew2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_topic_listnew2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列听单
+
+        GET https://webapi.115.com/files/audio_topic_listnew
+
+        .. caution::
+            似乎查询参数并没有效果
+
+        :payload:
+            - fond: 0 | 1 = 0   💡 是否星标
+            - start: int = 0    💡 开始索引
+            - limit: int = 1150 💡 最多返回数量
+            - hidden: 0 | 1 = 0
+        """
+        api = complete_url("/files/audio_topic_listnew", base_url=base_url)
         if isinstance(payload, int):
             payload = {"start": payload}
         payload = {"fond": 0, "hidden": 0, "limit": 1150, "start": 0, **payload}
@@ -17543,6 +18809,58 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def fs_music_topic_listnew_app2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_topic_listnew_app2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_topic_listnew_app2(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """罗列听单
+
+        GET https://proapi.115.com/{app}/audio/audiolistnew
+
+        .. caution::
+            似乎查询参数并没有效果
+
+        :payload:
+            - fond: 0 | 1 = 0   💡 是否星标
+            - start: int = 0    💡 开始索引
+            - limit: int = 1150 💡 最多返回数量
+        """
+        api = complete_url("/audio/audiolistnew", base_url=base_url, app=app)
+        if isinstance(payload, int):
+            payload = {"start": payload}
+        payload = {"fond": 0, "limit": 1150, "start": 0, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def fs_music_topic_set(
         self, 
         payload: str | dict, 
@@ -17583,6 +18901,51 @@ class P115Client(P115OpenClient):
             - topic_name: str = <default> 💡 听单名字（op 为 "add" 和 "edit" 时需要）
         """
         api = complete_url("/files/music_topic", base_url=base_url)
+        if isinstance(payload, str):
+            payload = {"op": "add", "topic_name": payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_music_topic_set2(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_music_topic_set2(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_music_topic_set2(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """修改听单
+
+        POST https://webapi.115.com/files/audio_topic
+
+        :payload:
+            - op: "edit" | "delete" | "add" 💡 操作类型："edit":改名 "delete":删除 "add":添加
+            - topic_id: int = <default> 💡 听单 id（op 不为 "add" 时需要）
+            - topic_name: str = <default> 💡 听单名字（op 为 "add" 和 "edit" 时需要）
+        """
+        api = complete_url("/files/audio_topic", base_url=base_url)
         if isinstance(payload, str):
             payload = {"op": "add", "topic_name": payload}
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
@@ -17877,7 +19240,10 @@ class P115Client(P115OpenClient):
     ) -> dict | Coroutine[Any, Any, dict]:
         """文档预览
 
-        POST  https://webapi.115.com/files/preview
+        POST https://webapi.115.com/files/preview
+
+        .. note::
+            可以获取不大于 200MB 的文件的一些信息，但没有上级目录 id
 
         :payload:
             - pickcode: str 💡 提取码
@@ -17889,6 +19255,140 @@ class P115Client(P115OpenClient):
         elif isinstance(payload, int):
             payload = {"pickcode": self.to_pickcode(payload)}
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_preview_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_preview_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_preview_app(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """文档预览
+
+        GET https://proapi.115.com/{app}/files/preview
+
+        :payload:
+            - pickcode: str 💡 提取码
+            - share_id: int | str = <default>
+        """
+        api = complete_url("/files/preview", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"pickcode": payload}
+        elif isinstance(payload, int):
+            payload = {"pickcode": self.to_pickcode(payload)}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_rcfilelist(
+        self, 
+        payload: dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_rcfilelist(
+        self, 
+        payload: dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_rcfilelist(
+        self, 
+        payload: dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """可能是和回收站有关的
+
+        GET https://webapi.115.com/files/rcfilelist
+
+        .. todo::
+            暂时不知道参数怎么传
+        """
+        api = complete_url("/files/rcfilelist", base_url=base_url)
+        return self.request(api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_rcfilelist_app(
+        self, 
+        payload: dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_rcfilelist_app(
+        self, 
+        payload: dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_rcfilelist_app(
+        self, 
+        payload: dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """可能是和回收站有关的
+
+        GET https://proapi.115.com/{app}/files/rcfilelist
+
+        .. todo::
+            暂时不知道参数怎么传
+        """
+        api = complete_url("/files/rcfilelist", base_url=base_url, app=app)
+        return self.request(api, params=payload, async_=async_, **request_kwargs)
 
     @overload
     def fs_recent_docs(
@@ -17977,6 +19477,9 @@ class P115Client(P115OpenClient):
         .. todo::
             这个接口可能支持其它参数，但目前暂未搞清楚
 
+        .. note::
+            有查询参数 ``method=clear`` 和 ``method=delete``
+
         :payload:
             - limit: int
         """
@@ -18025,6 +19528,8 @@ class P115Client(P115OpenClient):
 
         :payload:
             - files_new_name[{file_id}]: str 💡 值为新的文件名（basename）
+            - ...
+            - file_ids: str = "" 💡 如果指定，会恢复上次重命名之前的结果
         """
         api = complete_url("/files/batch_rename", base_url=base_url)
         if isinstance(payload, tuple) and len(payload) == 2 and isinstance(payload[0], (int, str)):
@@ -18076,6 +19581,8 @@ class P115Client(P115OpenClient):
 
         :payload:
             - files_new_name[{file_id}]: str 💡 值为新的文件名（basename）
+            - ...
+            - file_ids: str = "" 💡 如果指定，会恢复上次重命名之前的结果
         """
         api = complete_url("/files/batch_rename", base_url=base_url, app=app)
         if isinstance(payload, tuple) and len(payload) == 2 and isinstance(payload[0], (int, str)):
@@ -18083,6 +19590,146 @@ class P115Client(P115OpenClient):
         elif not isinstance(payload, dict):
             payload = {f"files_new_name[{fid}]": name for fid, name in payload}
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_rename_clean_names(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_rename_clean_names(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_rename_clean_names(
+        self, 
+        payload: str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """清理模拟的重命名请求，可以再次执行 ``P115Client.fs_rename_reset_names()``
+
+        POST https://aps.115.com/rename/clean_names.php
+
+        :payload:
+            - req_id: str
+        """
+        api = complete_url("/rename/clean_names.php", base_url=base_url)
+        if isinstance(payload, str):
+            payload = {"req_id": payload}
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_rename_common_rules(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_rename_common_rules(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_rename_common_rules(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """已保存的重命名规则列表
+
+        GET https://aps.115.com/rename/common_rules.php
+
+        :payload:
+            - action: str = "get"
+            - offset: int = 0
+            - limit: int = 1150
+        """
+        api = complete_url("/rename/common_rules.php", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"offset": payload}
+        payload = {"action": "get", "limit": 1150, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
+    def fs_rename_common_rules_edit(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def fs_rename_common_rules_edit(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def fs_rename_common_rules_edit(
+        self, 
+        payload: int | dict = 0, 
+        /, 
+        base_url: str | Callable[[], str] = "https://aps.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """保存一组重命名规则
+
+        POST https://aps.115.com/rename/common_rules.php
+
+        :payload:
+            - rid: int | str 💡 规则 id
+            - rule_name: str 💡 规则名称
+            - rules: str     💡 重命名规则列表，JSON 数据 Array<Object>，具体请自行抓包研究
+            - action: str = "add" 💡 动作
+
+                - "add": 增加，需要 ``rule_name`` 和 ``rules``
+                - "edit": 编辑，需要 ``rid`` 和 ``rule_name``
+                - "delete": 删除，需要 ``rid``
+        """
+        api = complete_url("/rename/common_rules.php", base_url=base_url)
+        if isinstance(payload, int):
+            payload = {"offset": payload}
+        payload = {"action": "get", "limit": 1150, **payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
     def fs_rename_set_names(
@@ -18308,7 +19955,7 @@ class P115Client(P115OpenClient):
     @overload
     def fs_search(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
@@ -18319,7 +19966,7 @@ class P115Client(P115OpenClient):
     @overload
     def fs_search(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
@@ -18329,7 +19976,7 @@ class P115Client(P115OpenClient):
         ...
     def fs_search(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
@@ -18341,7 +19988,7 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/files/search
 
         .. attention::
-            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表（目前最多支持 20 个词）后，命中其中一个即可，如果只有空格，则会报错
 
         .. attention::
             最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
@@ -18427,12 +20074,14 @@ class P115Client(P115OpenClient):
             "aid": 1, "cid": 0, "limit": 1150, "offset": 0, 
             "show_dir": 1, **payload, 
         }
+        if not payload.get("search_value", "").strip():
+            payload["search_value"] = "0 1 2 3 4 5 6 7 8 9 ( ) [ ] { } . , - _"
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
     def fs_search_app(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -18444,7 +20093,7 @@ class P115Client(P115OpenClient):
     @overload
     def fs_search_app(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -18455,7 +20104,7 @@ class P115Client(P115OpenClient):
         ...
     def fs_search_app(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -18468,7 +20117,7 @@ class P115Client(P115OpenClient):
         GET https://proapi.115.com/{app}/files/search
 
         .. attention::
-            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，则会报错
 
         .. attention::
             最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
@@ -18541,12 +20190,14 @@ class P115Client(P115OpenClient):
             "aid": 1, "cid": 0, "limit": 1150, "offset": 0, 
             "show_dir": 1, **payload, 
         }
+        if not payload.get("search_value", "").strip():
+            payload["search_value"] = _default_search_value
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
     def fs_search_app2(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -18558,7 +20209,7 @@ class P115Client(P115OpenClient):
     @overload
     def fs_search_app2(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -18569,7 +20220,7 @@ class P115Client(P115OpenClient):
         ...
     def fs_search_app2(
         self, 
-        payload: int | str | dict = ".", 
+        payload: int | str | dict = "", 
         /, 
         app: str = "android", 
         base_url: str | Callable[[], str] = "https://proapi.115.com", 
@@ -18585,7 +20236,7 @@ class P115Client(P115OpenClient):
             似乎不支持标签搜索
 
         .. attention::
-            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，则会报错
 
         .. attention::
             最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
@@ -18658,6 +20309,8 @@ class P115Client(P115OpenClient):
             "aid": 1, "cid": 0, "limit": 1150, "offset": 0, 
             "show_dir": 1, **payload, 
         }
+        if not payload.get("search_value", "").strip():
+            payload["search_value"] = _default_search_value
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -18811,6 +20464,9 @@ class P115Client(P115OpenClient):
         .. note::
             这是个非常早期的接口，高级功能请直接使用 ``client.fs_search``。这个方法最多只能获得一条记录，并且不支持指定搜索目录，而且当未搜索到时，返回的信息为 '{"state": false, "error": "文件错误"}'
 
+        .. tip::
+            可以获取完整信息，包括 "category_id"，即 "parent_id"，但不能处理已经删除的文件
+
         :payload:
             - sha1: str
         """
@@ -18912,92 +20568,6 @@ class P115Client(P115OpenClient):
             async_=async_, 
             **request_kwargs, 
         )
-
-    @overload
-    def fs_space_report(
-        self, 
-        payload: str | dict = "", 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_space_report(
-        self, 
-        payload: str | dict = "", 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_space_report(
-        self, 
-        payload: str | dict = "", 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """获取数据报告（截至月末数据，分组聚合）
-
-        GET https://webapi.115.com/user/report
-
-        :payload:
-            - month: str 💡 年月，格式为 YYYYMM
-        """
-        api = complete_url("/user/report", base_url=base_url)
-        if not payload:
-            now = datetime.now()
-            year, month = now.year, now.month
-            if month == 1:
-                ym = f"{year-1}12"
-            else:
-                ym = f"{year}{month-1:02d}"
-            payload = {"month": ym}
-        elif isinstance(payload, str):
-            payload = {"month": payload}
-        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
-
-    @overload
-    def fs_space_summury(
-        self, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False] = False, 
-        **request_kwargs, 
-    ) -> dict:
-        ...
-    @overload
-    def fs_space_summury(
-        self, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[True], 
-        **request_kwargs, 
-    ) -> Coroutine[Any, Any, dict]:
-        ...
-    def fs_space_summury(
-        self, 
-        /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
-        *, 
-        async_: Literal[False, True] = False, 
-        **request_kwargs, 
-    ) -> dict | Coroutine[Any, Any, dict]:
-        """获取数据报告（当前数据，分组聚合，但并不精确）
-
-        POST https://webapi.115.com/user/space_summury
-        """
-        api = complete_url("/user/space_summury", base_url=base_url)
-        return self.request(url=api, method="POST", async_=async_, **request_kwargs)
 
     @overload
     def fs_star_set(
@@ -19350,7 +20920,7 @@ class P115Client(P115OpenClient):
         POST https://proapi.115.com/{app}/files/supervision_list
 
         .. attention::
-            ``pickcode`` 必须和实际值一致，且数目尽量限制在 9,0000 条以内，不然可能报错，推荐值 5,0000
+            ``pickcode`` 必须和实际值一致，且数目尽量限制在 9,0000 条以内，不然可能报错，推荐值 4,0000
 
         :payload:
             - pickcode: str 💡 提取码，多个用逗号 "," 隔开
@@ -19512,7 +21082,7 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
-        local: Literal[0, 1] = 0, 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
@@ -19525,7 +21095,7 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
-        local: Literal[0, 1] = 0, 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
@@ -19537,7 +21107,7 @@ class P115Client(P115OpenClient):
         self, 
         payload: int | str | dict, 
         /, 
-        local: Literal[0, 1] = 0, 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
@@ -19575,7 +21145,7 @@ class P115Client(P115OpenClient):
             - pickcode: str 💡 提取码
             - pick_code: str 💡 提取码，和 ``pickcode`` 只需提供其一
             - share_id: int | str = <default> 💡 共享 id
-            - local: 0 | 1 = 0
+            - local: 0 | 1 = 1
             - supports_origin_file: 0 | 1 = <default>
         """
         api = complete_url("/files/video", base_url=base_url)
@@ -22720,6 +24290,51 @@ class P115Client(P115OpenClient):
     ########## Multimedia API ##########
 
     @overload
+    def multimedia_book_reader(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def multimedia_book_reader(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def multimedia_book_reader(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取电子书信息
+
+        GET https://webapi.115.com/multimedia/book_reader
+
+        :payload:
+            - pick_code: str
+            - section: str = "all"
+        """
+        api = complete_url("/multimedia/book_reader", base_url=base_url)
+        if isinstance(payload, (int, str)):
+            payload = {"pick_code": self.to_pickcode(payload)}
+        payload.setdefault("section", "all")
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def multimedia_collection_listen(
         self, 
         payload: int | dict = 0, 
@@ -25503,6 +27118,49 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def photo_exif(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def photo_exif(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def photo_exif(
+        self, 
+        payload: int | str | dict, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取图片的 exif 信息
+
+        GET https://webapi.115.com/photo/photoexif
+
+        :payload:
+            - file_id: int | str
+        """
+        api = complete_url("/photo/photoexif", base_url=base_url)
+        if isinstance(payload, (int, str)):
+            payload = {"file_id": payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def photo_list(
         self, 
         payload: int | dict, 
@@ -26602,6 +28260,52 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def share_access_user_list_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def share_access_user_list_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def share_access_user_list_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """访问账号列表
+
+        GET https://proapi.115.com/{app}/2.0/share/access_user_list
+
+        :payload:
+            - share_code: str
+        """
+        api = complete_url("/2.0/share/access_user_list", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"share_code": payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def share_activate(
         self, 
         payload: str | Iterable[str] | dict, 
@@ -26747,6 +28451,63 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def share_batch_skip_login_down_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        skip_login: bool = True, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def share_batch_skip_login_down_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        skip_login: bool = True, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def share_batch_skip_login_down_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        skip_login: bool = True, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """批量开启或关闭免登录下载
+
+        POST https://proapi.115.com/{app}/2.0/share/batch_skip_login_down
+
+        .. attention::
+            链接必须开启免登录下载，并且需年费及以上 VIP 会员
+
+        :payload:
+            - share_code: str       💡 分享码，多个用逗号 "," 隔开
+            - skip_login: 0 | 1 = 1 💡 是否允许免登录下载 
+        """
+        api = complete_url("/2.0/share/batch_skip_login_down", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"share_code": payload}
+        elif not isinstance(payload, dict):
+            payload = {"share_code": ",".join(payload)}
+        payload = cast(dict[str, Any], payload)
+        payload.setdefault("skip_login", int(skip_login))
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def share_downlist(
         self, 
         payload: int | str | dict, 
@@ -26871,6 +28632,7 @@ class P115Client(P115OpenClient):
         /, 
         share_url: str = "", 
         strict: bool = True, 
+        user_agent: None | str = None, 
         app: str = "android", 
         *, 
         async_: Literal[False] = False, 
@@ -26884,6 +28646,7 @@ class P115Client(P115OpenClient):
         /, 
         share_url: str = "", 
         strict: bool = True, 
+        user_agent: None | str = None, 
         app: str = "android", 
         *, 
         async_: Literal[True], 
@@ -26896,6 +28659,7 @@ class P115Client(P115OpenClient):
         /, 
         share_url: str = "", 
         strict: bool = True, 
+        user_agent: None | str = None, 
         app: str = "android", 
         *, 
         async_: Literal[False, True] = False, 
@@ -26920,10 +28684,20 @@ class P115Client(P115OpenClient):
         def gen_step():
             if app in ("web", "desktop", "aps"):
                 resp = yield self.share_download_url_web(
-                    payload, share_url=share_url, async_=async_, **request_kwargs)
+                    payload, 
+                    share_url=share_url, 
+                    user_agent=user_agent, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
             else:
                 resp = yield self.share_download_url_app(
-                    payload, share_url=share_url, app=app, async_=async_, **request_kwargs)
+                    payload, 
+                    share_url=share_url, 
+                    app=app, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
             resp["payload"] = payload
             resp["is_download"] = True
             check_response(resp)
@@ -26942,6 +28716,7 @@ class P115Client(P115OpenClient):
                 size=int(data["fs"]), 
                 sha1=data.get("sha1", ""), 
                 is_dir=not url, 
+                headers=resp.get("headers"), 
             )
         return run_gen_step(gen_step, async_)
 
@@ -27021,6 +28796,7 @@ class P115Client(P115OpenClient):
         payload: int | str | dict, 
         /, 
         share_url: str = "", 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[False] = False, 
@@ -27033,6 +28809,7 @@ class P115Client(P115OpenClient):
         payload: int | str | dict, 
         /, 
         share_url: str = "", 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[True], 
@@ -27044,6 +28821,7 @@ class P115Client(P115OpenClient):
         payload: int | str | dict, 
         /, 
         share_url: str = "", 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[False, True] = False, 
@@ -27060,7 +28838,7 @@ class P115Client(P115OpenClient):
             - file_id: int | str
             - receive_code: str
             - share_code: str
-            - dl: int = <default>
+            - dl: 0 | 1 = <default>
         """
         api = complete_url("/share/downurl", base_url=base_url)
         if not isinstance(payload, dict):
@@ -27069,6 +28847,16 @@ class P115Client(P115OpenClient):
             share_payload = share_extract_payload(share_url)
             payload["share_code"] = share_payload["share_code"]
             payload["receive_code"] = share_payload.get("receive_code") or ""
+        headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
+        if user_agent is None:
+            headers.setdefault("user-agent", "")
+        else:
+            headers["user-agent"] = user_agent
+        def parse(_, content: bytes, /) -> dict:
+            json = json_maybe_decrypt_loads(content)
+            json["headers"] = headers
+            return json
+        request_kwargs.setdefault("parse", parse)
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -27446,6 +29234,82 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def share_receive_code_gen(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def share_receive_code_gen(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def share_receive_code_gen(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """随机产生 4 位的接收码
+
+        GET https://webapi.115.com/share/receive_code
+
+        .. todo::
+            貌似还未具体实现
+        """
+        api = complete_url("/share/receive_code", base_url=base_url)
+        return self.request(url=api, async_=async_, **request_kwargs)
+
+    @overload
+    def share_receive_code_gen_app(
+        self, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def share_receive_code_gen_app(
+        self, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def share_receive_code_gen_app(
+        self, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """随机产生 4 位的接收码
+
+        GET https://proapi.115.com/{app}/2.0/share/code
+        """
+        api = complete_url("/2.0/share/code", base_url=base_url, app=app)
+        return self.request(url=api, async_=async_, **request_kwargs)
+
+    @overload
     def share_recvcode(
         self, 
         payload: str | dict, 
@@ -27587,6 +29451,57 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def share_reshare_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def share_reshare_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def share_reshare_app(
+        self, 
+        payload: str | Iterable[str] | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """续期分享
+
+        POST https://proapi.115.com/{app}/2.0/share/reshare
+
+        :payload:
+            - share_code: str 💡 分享码，有多个用逗号 "," 隔开
+            - ignore_warn: 0 | 1 = 1 💡 忽略信息提示，传 1 就行了
+            - renewal_skip_login: str = <default>
+        """
+        api = complete_url("/2.0/share/reshare", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"share_code": payload}
+        elif not isinstance(payload, dict):
+            payload = {"share_code": ",".join(payload)}
+        payload.setdefault("ignore_warn", "1")
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def share_search(
         self, 
         payload: str | dict, 
@@ -27625,7 +29540,7 @@ class P115Client(P115OpenClient):
         GET https://webapi.115.com/share/search
 
         .. attention::
-            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，命中其中一个即可，如果只有空格，会报错
+            目前好像尚不支持精确搜索（即必须完全匹配），搜索词中如果有空格，那么会按空格分割成列表后，需要全部命中，如果只有空格，则会报错
 
         .. attention::
             最多只能取回前 10,000 条数据，也就是 ``limit + offset <= 10_000``，不过可以一次性取完
@@ -27917,6 +29832,54 @@ class P115Client(P115OpenClient):
         return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
 
     @overload
+    def share_skip_login_down_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def share_skip_login_down_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def share_skip_login_down_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """开启或关闭免登录下载
+
+        POST https://proapi.115.com/{app}/2.0/share/skip_login_down
+
+        :payload:
+            - share_code: str       💡 分享码
+            - skip_login: 0 | 1 = 1 💡 是否开启
+        """
+        api = complete_url("/2.0/share/skip_login_down", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"share_code": payload}
+        payload.setdefault("skip_login", 1)
+        return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
+
+    @overload
     def share_skip_login_download_url(
         self: int | str | dict | ClientRequestMixin, 
         payload: None | int | str | dict = None, 
@@ -28193,6 +30156,52 @@ class P115Client(P115OpenClient):
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
+    def share_skip_login_down_first_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def share_skip_login_down_first_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def share_skip_login_down_first_app(
+        self, 
+        payload: str | dict, 
+        /, 
+        app: str = "android", 
+        base_url: str | Callable[[], str] = "https://proapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """免登录下载信息
+
+        GET https://proapi.115.com/{app}/2.0/share/skip_login_down_first
+
+        :payload:
+            - share_code: str 💡 分享码
+        """
+        api = complete_url("/2.0/share/skip_login_down_first", base_url=base_url, app=app)
+        if isinstance(payload, str):
+            payload = {"share_code": payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def share_skip_login_down_details(
         self, 
         payload: str | dict = "", 
@@ -28421,16 +30430,17 @@ class P115Client(P115OpenClient):
 
         :payload:
             - share_code: str                       💡 分享码，多个用逗号 "," 隔开
-            - receive_code: str = <default>         💡 访问码（访问密码）
+            - receive_code: int | str = <default>   💡 访问码（访问密码），如果为 1，则由系统自动产生，如果为空，则取消访问码
             - share_duration: int = <default>       💡 分享天数: n（填入指定天数），-1(长期)
             - is_custom_code: 0 | 1 = <default>     💡 用户自定义口令（不用管）
             - auto_fill_recvcode: 0 | 1 = <default> 💡 分享链接自动填充口令（不用管）
             - auto_renewal: 0 | 1 = <default>       💡 是否自动续期
             - share_channel: int = <default>        💡 分享渠道代码（不用管）
             - action: str = <default>               💡 操作: "cancel":取消分享 "delete":删除分享
+            - skip_login: 0 | 1 = <default>         💡 是否允许免登录下载
             - skip_login_down_flow_limit: "" | int  = <default> 💡 设置免登录下载限制流量，如果为 "" 则不限，单位: 字节
             - access_user_ids = int | str = <default> 💡 设置访问账号，多个用逗号 "," 隔开
-            - receive_user_limit: int = <default> 💡 接收次数
+            - receive_user_limit: int = <default>   💡 接收次数，0 是无限
             - reset_receive_user: 0 | 1 = <default> 💡 重置接收次数
         """
         api = complete_url("/share/updateshare", base_url=base_url)
@@ -31026,6 +33036,57 @@ class P115Client(P115OpenClient):
         return self.request(url=api, async_=async_, **request_kwargs)
 
     @overload
+    def user_report(
+        self, 
+        payload: str | dict = "", 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def user_report(
+        self, 
+        payload: str | dict = "", 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def user_report(
+        self, 
+        payload: str | dict = "", 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取数据报告（截至月末数据，分组聚合）
+
+        GET https://webapi.115.com/user/report
+
+        :payload:
+            - month: str 💡 年月，格式为 YYYYMM
+        """
+        api = complete_url("/user/report", base_url=base_url)
+        if not payload:
+            now = datetime.now()
+            year, month = now.year, now.month
+            if month == 1:
+                ym = f"{year-1}12"
+            else:
+                ym = f"{year}{month-1:02d}"
+            payload = {"month": ym}
+        elif isinstance(payload, str):
+            payload = {"month": payload}
+        return self.request(url=api, params=payload, async_=async_, **request_kwargs)
+
+    @overload
     def user_security_key_check(
         self, 
         payload: int | str | dict = "", 
@@ -31491,6 +33552,41 @@ class P115Client(P115OpenClient):
         """
         api = complete_url("/user/space_info", base_url=base_url, app=app)
         return self.request(url=api, async_=async_, **request_kwargs)
+
+    @overload
+    def user_space_summury(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> dict:
+        ...
+    @overload
+    def user_space_summury(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, dict]:
+        ...
+    def user_space_summury(
+        self, 
+        /, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> dict | Coroutine[Any, Any, dict]:
+        """获取数据报告（当前数据，分组聚合，但并不精确）
+
+        POST https://webapi.115.com/user/space_summury
+        """
+        api = complete_url("/user/space_summury", base_url=base_url)
+        return self.request(url=api, method="POST", async_=async_, **request_kwargs)
 
     @overload
     def user_teen_mode_state(
@@ -32268,8 +34364,9 @@ class P115Client(P115OpenClient):
         self, 
         payload: dict, 
         /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[False] = False, 
         **request_kwargs, 
@@ -32280,8 +34377,9 @@ class P115Client(P115OpenClient):
         self, 
         payload: dict, 
         /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[True], 
         **request_kwargs, 
@@ -32291,8 +34389,9 @@ class P115Client(P115OpenClient):
         self, 
         payload: dict, 
         /, 
-        base_url: str | Callable[[], str] = "https://webapi.115.com", 
+        local: Literal[0, 1] = 1, 
         user_agent: None | str = None, 
+        base_url: str | Callable[[], str] = "https://webapi.115.com", 
         *, 
         async_: Literal[False, True] = False, 
         **request_kwargs, 
@@ -32307,9 +34406,11 @@ class P115Client(P115OpenClient):
         :payload:
             - share_id: int | str
             - pick_code: str
-            - dl: int = 0
+            - dl: 0 | 1 = 0
+            - local: 0 | 1 = 1
         """
         api = complete_url("/usershare/download", base_url=base_url)
+        payload.setdefault("local", local)
         headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
         if user_agent is None:
             headers.setdefault("user-agent", "")

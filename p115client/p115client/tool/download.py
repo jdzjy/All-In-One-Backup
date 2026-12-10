@@ -2,8 +2,9 @@
 # encoding: utf-8
 
 __all__ = [
-    "get_url", "get_pic_url", "iter_urls", "iter_subtitles", 
-    "iter_download_nodes", "get_remaining_open_count", "download_file", 
+    "get_url", "get_pic_url", "get_doc_url", "get_image_url", "get_music_url", 
+    "get_video_url", "get_sub_url", "iter_urls", "iter_urls_for_subtitles", 
+    "download_file", "get_remaining_open_count", 
 ]
 __doc__ = "这个模块提供了一些和下载有关的函数"
 
@@ -15,43 +16,41 @@ from collections.abc import (
 )
 from functools import partial
 from inspect import isawaitable
-from operator import itemgetter, methodcaller
 from itertools import cycle
-from os import cpu_count, makedirs, PathLike
+from operator import methodcaller
+from posixpath import basename
+from os import makedirs, PathLike
 from os.path import dirname, getsize
 from re import compile as re_compile
 from string import ascii_uppercase, hexdigits
 from types import EllipsisType
 from typing import cast, overload, Any, Final, Literal
+from urllib.parse import urlsplit, unquote
 from urllib.request import urlopen, Request
 from uuid import uuid4
 
 from argtools import argcount
-from concurrenttools import conmap, iter_page, iter_page_multi
+from concurrenttools import conmap
 from errno2 import errno
 from filewrap import (
     bio_chunk_iter, bio_chunk_async_iter, 
     bytes_to_chunk_iter, bytes_to_chunk_async_iter, 
 )
-from http_response import get_status_code, is_timeouterror
 from iterutils import (
     chunked, map as do_map, chain_from_iterable, run_gen_step, 
     run_gen_step_iter, wrap_iter, wrap_aiter, with_iter_next, 
-    Yield, YieldFrom, 
+    YieldFrom, 
 )
-from p115pickcode import to_id
 
-from ..client import check_response, json_maybe_decrypt_parse, P115Client, P115OpenClient
-from ..const import ID_TO_DIRNODE_CACHE
-from ..exception import P115AccessError
+from ..client import check_response, P115Client, P115OpenClient
+from ..exception import throw, P115AccessError
 from ..type import P115URL, TaskResultTuple
-from ..util import (
-    share_extract_payload, unescape_115_charref, is_valid_sha1, unescape_115_charref, 
-)
+from ..util import share_extract_payload, is_valid_sha1
 from .attr import (
     normalize_attr_simple, get_attr, get_info, get_id, share_get_id, _get_id, _get_pickcode, 
 )
-from .iterdir import iterdir, iter_files
+from .iterdir import iter_files
+from .iter_nodes import iter_download_nodes
 
 
 _get_pic_url_next_select: Final = cycle(("life_v1", "life_v2", "note_v1", "note_v2")).__next__
@@ -170,11 +169,29 @@ def get_url(
                 async_=async_, # type: ignore
                 **request_kwargs, 
             )
-            return client.share_download_url(
-                payload, 
-                async_=async_, 
-                **request_kwargs, 
-            )
+            if app:
+                return client.share_download_url(
+                    payload, 
+                    app=app, 
+                    user_agent=user_agent, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+            else:
+                try:
+                    return client.share_download_url(
+                        payload, 
+                        async_=async_, 
+                        **request_kwargs, 
+                    )
+                except P115AccessError:
+                    return client.share_download_url(
+                        payload, 
+                        app="web", 
+                        user_agent=user_agent, 
+                        async_=async_, 
+                        **request_kwargs, 
+                    )
     else:
         def gen_step():
             if (isinstance(client, P115Client) 
@@ -238,13 +255,33 @@ def get_url(
                         async_=async_, # type: ignore
                         **request_kwargs, 
                     )
-                    url = yield client.download_url(
-                        pickcode, 
-                        user_agent=user_agent, 
-                        app="web" + "2"[:attr["size"] <= 1024 * 1024 * 200], 
-                        async_=async_, 
-                        **request_kwargs, 
-                    )
+                    if attr["size"] <= 1024 * 1024 * 200:
+                        try:
+                            url = yield client.download_url(
+                                pickcode, 
+                                method="GET", 
+                                user_agent=user_agent, 
+                                app="web", 
+                                async_=async_, 
+                                **request_kwargs, 
+                            )
+                        except FileNotFoundError:
+                            url = yield client.download_url(
+                                pickcode, 
+                                method="GET", 
+                                user_agent=user_agent, 
+                                app="web2", 
+                                async_=async_, 
+                                **request_kwargs, 
+                            )
+                    else:
+                        url = yield client.download_url(
+                            pickcode, 
+                            user_agent=user_agent, 
+                            app="web", 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
                 return url
     return run_gen_step(gen_step, async_)
 
@@ -367,6 +404,277 @@ def get_pic_url(
 
 
 @overload
+def get_doc_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "web", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> P115URL:
+    ...
+@overload
+def get_doc_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "web", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, P115URL]:
+    ...
+def get_doc_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "web", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> P115URL | Coroutine[Any, Any, P115URL]:
+    """获取文档的下载链接，仅允许文档，最大支持 200 MB
+
+    :param client: 115 客户端或 cookies
+    :param pickcode: 提取码或者 id
+    :param user_agent: 下载链接的请求头中的 User-Agent
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 链接
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    return client.download_url_doc(
+        _get_pickcode(client, pickcode), 
+        user_agent=user_agent, 
+        app=app, 
+        async_=async_, 
+        **request_kwargs, 
+    )
+
+
+@overload
+def get_image_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> P115URL:
+    ...
+@overload
+def get_image_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, P115URL]:
+    ...
+def get_image_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> P115URL | Coroutine[Any, Any, P115URL]:
+    """获取图片的下载链接，仅允许图片
+
+    :param client: 115 客户端或 cookies
+    :param pickcode: 提取码或者 id
+    :param user_agent: 下载链接的请求头中的 User-Agent
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 链接
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    return client.download_url_image(
+        _get_pickcode(client, pickcode), 
+        user_agent=user_agent, 
+        async_=async_, 
+        **request_kwargs, 
+    )
+
+
+@overload
+def get_music_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> P115URL:
+    ...
+@overload
+def get_music_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, P115URL]:
+    ...
+def get_music_url(
+    client: str | PathLike | P115Client, 
+    pickcode: str | int | Mapping, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> P115URL | Coroutine[Any, Any, P115URL]:
+    """获取音乐的下载链接，仅允许音乐
+
+    :param client: 115 客户端或 cookies
+    :param pickcode: 提取码或者 id
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 链接
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    return client.download_url_music(
+        _get_pickcode(client, pickcode), 
+        app=app, 
+        async_=async_, 
+        **request_kwargs, 
+    )
+
+
+@overload
+def get_video_url(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> P115URL:
+    ...
+@overload
+def get_video_url(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, P115URL]:
+    ...
+def get_video_url(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> P115URL | Coroutine[Any, Any, P115URL]:
+    """获取视频的下载链接，仅允许视频
+
+    :param client: 115 客户端或 cookies
+    :param pickcode: 提取码或者 id
+    :param user_agent: 下载链接的请求头中的 User-Agent
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 链接
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    return client.download_url(
+        _get_pickcode(client, pickcode), 
+        user_agent=user_agent, 
+        is_video=True, 
+        app=app, 
+        async_=async_, 
+        **request_kwargs, 
+    )
+
+
+@overload
+def get_sub_url(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    app: str = "web", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> P115URL:
+    ...
+@overload
+def get_sub_url(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    app: str = "web", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, P115URL]:
+    ...
+def get_sub_url(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    app: str = "web", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> P115URL | Coroutine[Any, Any, P115URL]:
+    """获取字幕的下载链接，仅允许字幕，包括：.ass、.ssa、.srt
+
+    :param client: 115 客户端或 cookies
+    :param pickcode: 提取码或者 id
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 链接
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    if not isinstance(client, P115Client) or app == "open":
+        fs_video_subtitle: Callable = client.fs_video_subtitle_open
+    elif app in ("", "web", "desktop", "aps"):
+        fs_video_subtitle = client.fs_video_subtitle
+    else:
+        fs_video_subtitle = client.fs_video_subtitle_app
+        request_kwargs["app"] = app
+    def gen_step():
+        resp = yield fs_video_subtitle(
+            _get_pickcode(client, pickcode), 
+            async_=async_, 
+            **request_kwargs, 
+        )
+        check_response(resp)
+        info = resp["data"]["autoload"]
+        if not info:
+            throw(errno.EINVAL, {"state": False, "message": "不是字幕"})
+        return P115URL(
+            info["url"], 
+            id=int(info["file_id"]), 
+            name=info["file_name"], 
+            sha1=info["sha1"], 
+            pickcode=info["pick_code"], 
+            parent_name=info.get("parent_name", ""), 
+        )
+    return run_gen_step(gen_step, async_)
+
+
+@overload
 def iter_urls(
     client: str | PathLike | P115Client | P115OpenClient, 
     pickcodes: int | str | Mapping | Iterator[int | str | Mapping] = 0, 
@@ -476,7 +784,7 @@ def iter_urls(
 
 
 @overload
-def iter_subtitles(
+def iter_urls_for_subtitles(
     client: str | PathLike | P115Client | P115OpenClient, 
     file_ids: int | str | Mapping | Iterable[int | str | Mapping] = 0, 
     batch_size: int = 1_000, 
@@ -487,7 +795,7 @@ def iter_subtitles(
 ) -> Iterator[dict]:
     ...
 @overload
-def iter_subtitles(
+def iter_urls_for_subtitles(
     client: str | PathLike | P115Client | P115OpenClient, 
     file_ids: int | str | Mapping | Iterable[int | str | Mapping] | AsyncIterable[int | str | Mapping] = 0, 
     batch_size: int = 1_000, 
@@ -497,7 +805,7 @@ def iter_subtitles(
     **request_kwargs, 
 ) -> AsyncIterator[dict]:
     ...
-def iter_subtitles(
+def iter_urls_for_subtitles(
     client: str | PathLike | P115Client | P115OpenClient, 
     file_ids: int | str | Mapping | Iterable[int | str | Mapping] | AsyncIterable[int | str | Mapping] = 0, 
     batch_size: int = 1_000, 
@@ -538,31 +846,15 @@ def iter_subtitles(
         nonlocal file_ids
         if isinstance(file_ids, (int, str, Mapping)):
             cid = _get_id(file_ids)
-            if app in ("", "web", "desktop", "chrome", "aps") and isinstance(client, P115Client):
-                file_ids = iter_files(
-                    client, 
-                    cid, 
-                    page_size=1000, 
-                    type=16, 
-                    id_to_dirnode=..., 
-                    app=app, 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
-            else:
-                file_ids = chain_from_iterable(
-                    iter_files(
-                        client, 
-                        cid, 
-                        page_size=1000, 
-                        suffix=suffix, 
-                        id_to_dirnode=..., 
-                        app=app, 
-                        async_=async_, # type: ignore
-                        **request_kwargs, 
-                    )
-                    for suffix in (".srt", ".ass", ".ssa")
-                )
+            file_ids = iter_files(
+                client, 
+                cid, 
+                type=16, 
+                id_to_dirnode=..., 
+                app=app, 
+                async_=async_, 
+                **request_kwargs, 
+            )
         with with_iter_next(chunked(file_ids, batch_size)) as get_next:
             while True:
                 ids = map(_get_id, (yield get_next()))
@@ -612,432 +904,6 @@ def iter_subtitles(
                         **request_kwargs, 
                     )
     return run_gen_step_iter(gen_step, async_)
-
-
-@overload
-def iter_download_nodes(
-    client: str | PathLike | P115Client, 
-    pickcodes: str | int | Mapping | Iterable[str | int | Mapping] = "", 
-    page_size: int = 5000, 
-    files: bool = True, 
-    ensure_name: bool = False, 
-    use_supervision: bool = False, 
-    get_raw: bool = False, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
-    ordered: bool = False, 
-    cooldown: float = 0, 
-    max_page: int = 0, 
-    max_workers: None | int = 0, 
-    app: str = "web", 
-    *, 
-    async_: Literal[False] = False, 
-    **request_kwargs, 
-) -> Iterator[dict]:
-    ...
-@overload
-def iter_download_nodes(
-    client: str | PathLike | P115Client, 
-    pickcodes: str | int | Mapping | Iterable[str | int | Mapping] = "", 
-    page_size: int = 5000, 
-    files: bool = True, 
-    ensure_name: bool = False, 
-    use_supervision: bool = False, 
-    get_raw: bool = False, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
-    ordered: bool = False, 
-    cooldown: float = 0, 
-    max_page: int = 0, 
-    max_workers: None | int = 0, 
-    app: str = "web", 
-    *, 
-    async_: Literal[True], 
-    **request_kwargs, 
-) -> AsyncIterator[dict]:
-    ...
-def iter_download_nodes(
-    client: str | PathLike | P115Client, 
-    pickcodes: str | int | Mapping | Iterable[str | int | Mapping] = "", 
-    page_size: int = 5000, 
-    files: bool = True, 
-    ensure_name: bool = False, 
-    use_supervision: bool = False, 
-    get_raw: bool = False, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
-    ordered: bool = False, 
-    cooldown: float = 0, 
-    max_page: int = 0, 
-    max_workers: None | int = 0, 
-    app: str = "web", 
-    *, 
-    async_: Literal[False, True] = False, 
-    **request_kwargs, 
-) -> Iterator[dict] | AsyncIterator[dict]:
-    """获取一个目录内所有的文件或者目录的信息（简略）
-
-    :param client: 115 客户端或 cookies
-    :param pickcodes: 若干个目录的 pickcode 或 id，如果为空，则是根目录
-    :param page_size: 分页大小，取值范围 1~5000
-    :param files: 如果为 True，则只获取文件，否则只获取目录
-    :param ensure_name: 确保返回数据中有 "name" 字段
-    :param use_supervision: 如果为 True，则调用 ``client.fs_supervison_list``，虽然稍慢，但会得到更多信息（"is_collect" 和 "type" 等）
-    :param get_raw: 返回原始数据
-    :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典
-    :param ordered: 是否按 page 升序输出
-    :param cooldown: 接口调用冷却时间，单位：秒
-    :param max_page: 最大页数，如果 <= 0，则不作限定。如果可调用，不接受参数时，直接调用它以获取最大页数，否则，接受 call 的返回数据来获取最大页数
-    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
-    :param app: 使用指定 app（设备）的接口
-    :param async_: 是否异步
-    :param request_kwargs: 其它请求参数
-
-    :return: 迭代器，产生文件或者目录的简略信息
-    """
-    if isinstance(client, (str, PathLike)):
-        client = P115Client(client)
-    if max_workers is None or max_workers < 0:
-        max_workers = 20 if async_ else min(32, (cpu_count() or 1) + 4)
-    if not 0 < page_size <= 5000:
-        page_size = 5000
-    get_nodes: Callable
-    if files:
-        if app in ("", "web", "desktop", "aps"):
-            get_nodes = client.download_files
-        else:
-            get_nodes = partial(client.download_files_app, app=app)
-    else:
-        ensure_name = False
-        if app in ("", "web", "desktop", "aps"):
-            get_nodes = client.download_folders
-        else:
-            get_nodes = partial(client.download_folders_app, app=app)
-        if id_to_dirnode is None:
-            id_to_dirnode = ID_TO_DIRNODE_CACHE[client.user_id]
-    def parse(_, content: bytes, /) -> dict:
-        resp = json_maybe_decrypt_parse(_, content)
-        check_response(resp)
-        data = resp["data"]
-        if not get_raw and (attrs := data.get("list")):
-            if files:
-                for i, info in enumerate(attrs):
-                    attrs[i] = {
-                        "is_dir": False, 
-                        "id": to_id(info["pc"]), 
-                        "pickcode": info["pc"], 
-                        "parent_id": int(info["pid"]), 
-                        "size": info["fs"], 
-                    }
-                    if "sha1" in info:
-                        attrs[i]["sha1"] = info["sha1"]
-            else:
-                for i, info in enumerate(attrs):
-                    attrs[i] = {
-                        "is_dir": True, 
-                        "id": int(info["fid"]), 
-                        "name": info["fn"], 
-                        "parent_id": int(info["pid"]), 
-                    }
-                if id_to_dirnode is not ... and id_to_dirnode is not None:
-                    for attr in attrs:
-                        id_to_dirnode[attr["id"]] = (attr["name"], attr["parent_id"])
-        return data
-    call = partial(get_nodes, **dict(request_kwargs, parse=parse, async_=async_))
-    is_multi = True
-    if isinstance(pickcodes, (int, str, Mapping)):
-        pickcode = _get_pickcode(client, pickcodes)
-        if pickcode:
-            is_multi = False
-        else:
-            pickcodes = ()
-    else:
-        pickcodes = tuple(dict.fromkeys(_get_pickcode(client, pc) for pc in pickcodes))
-        if not pickcodes or "" in pickcodes:
-            pickcodes = ()
-        elif len(pickcodes) == 1:
-            pickcode = pickcodes[0]
-            is_multi = False
-    if is_multi:
-        def gen_step():
-            nonlocal pickcodes
-            pickcodes = cast(Sequence[str], pickcodes)
-            if not pickcodes:
-                pickcodes = []
-                add_pickcode = pickcodes.append
-                attrs: list[dict] = []
-                add_attr = attrs.append
-                with with_iter_next(iterdir(
-                    client, 
-                    ensure_file=None if files else False, 
-                    normalize_attr=normalize_attr_simple, 
-                    id_to_dirnode=id_to_dirnode, 
-                    raise_for_changed_count=True, 
-                    app="web", 
-                    async_=async_, 
-                    **request_kwargs, 
-                )) as get_next:
-                    while True:
-                        attr = yield get_next()
-                        if get_raw:
-                            if attr["is_dir"]:
-                                if not files:
-                                    add_attr({
-                                        "fid": attr["id"], 
-                                        "fn": attr["name"], 
-                                        "pid": attr["parent_id"], 
-                                    })
-                                add_pickcode(attr["pickcode"])
-                            elif files:
-                                add_attr({
-                                    "pid": attr["parent_id"], 
-                                    "pc": attr["pickcode"], 
-                                    "fn": attr["name"], 
-                                    "fs": attr["size"], 
-                                    "sha1": attr["sha1"], 
-                                })
-                        else:
-                            if attr["is_dir"]:
-                                if not files:
-                                    add_attr(attr)
-                                add_pickcode(attr["pickcode"])
-                            elif files:
-                                add_attr(attr)
-                if attrs:
-                    yield Yield(attrs)
-                del add_pickcode, attrs, add_attr
-            if ordered:
-                for pickcode in pickcodes:
-                    yield YieldFrom(iter_download_nodes(
-                        client, 
-                        pickcode, 
-                        page_size=page_size, 
-                        files=files, 
-                        ensure_name=ensure_name, 
-                        get_raw=get_raw, 
-                        id_to_dirnode=id_to_dirnode, 
-                        ordered=True, 
-                        cooldown=cooldown, 
-                        max_workers=max_workers,  
-                        app=app, 
-                        async_=async_, 
-                        **request_kwargs, 
-                    ))
-            else:
-                with with_iter_next(iter_page_multi(
-                    call, 
-                    ({"pickcode": pc} for pc in pickcodes), 
-                    check_for_stop=lambda _, _2, resp: not resp["has_next_page"], 
-                    retry_for_exception=lambda e, /: is_timeouterror(e) or isinstance(e, Exception) and 0 < get_status_code(e) < 400, 
-                    page_size=page_size, 
-                    key_page_size="per_page", 
-                    cooldown=cooldown, 
-                    max_workers=max_workers, 
-                    async_=async_, # type: ignore
-                )) as get_next:
-                    while True:
-                        resp = yield get_next()
-                        check_response(resp)
-                        if ls := resp.get("list"):
-                            yield Yield(ls)
-    else:
-        def gen_step():
-            with with_iter_next(iter_page(
-                call, 
-                {"pickcode": pickcode}, 
-                check_for_stop=lambda _, _2, resp: not resp["has_next_page"], 
-                retry_for_exception=lambda e, /: is_timeouterror(e) or isinstance(e, Exception) and 0 < get_status_code(e) < 400, 
-                page_size=page_size, 
-                max_page=max_page, 
-                key_page_size="per_page", 
-                ordered=ordered, 
-                cooldown=cooldown, 
-                max_workers=max_workers, 
-                async_=async_, # type: ignore
-            )) as get_next:
-                while True:
-                    resp = yield get_next()
-                    check_response(resp)
-                    if ls := resp.get("list"):
-                        yield Yield(ls)
-    it = run_gen_step_iter(gen_step, async_)
-    if ensure_name:
-        if use_supervision:
-            if app in ("", "web", "desktop", "aps"):
-                fs_supervision_list: Callable = client.fs_supervision_list
-            else:
-                fs_supervision_list = client.fs_supervision_list_app
-            def update_attrs_by_data(attrs, data, /):
-                if get_raw:
-                    for attr in attrs:
-                        if info := data.get(attr["pc"]):
-                            attr["fn"] = info["file_name"]
-                            attr["sha1"] = info["file_sha1"]
-                else:
-                    for attr in attrs:
-                        if info := data.get(attr["pickcode"]):
-                            attr.update(normalize_attr_simple(info))
-            def ensure_names(attrs: Sequence[dict], /):
-                if not attrs:
-                    return attrs
-                get_key = itemgetter("pc" if get_raw else "pickcode")
-                if async_:
-                    async def request(attrs=attrs, /):
-                        resp = await fs_supervision_list(
-                            map(get_key, attrs), 
-                            async_=True, 
-                            **request_kwargs, 
-                        )
-                        if resp.get("error") != "文件不存在":
-                            check_response(resp)
-                            update_attrs_by_data(attrs, resp["data"])
-                        return attrs
-                    return request()
-                else:
-                    resp = fs_supervision_list(
-                        map(get_key, attrs), 
-                        **request_kwargs, 
-                    )
-                    check_response(resp)
-                    update_attrs_by_data(attrs, resp["data"])
-                return attrs
-        else:
-            file_skim = client.fs_file_skim
-            def update_attrs_by_data(attrs, data, /):
-                if get_raw:
-                    f_pickcode, f_name = "pc", "fn"
-                else:
-                    f_pickcode, f_name = "pickcode", "name"
-                if "sha1" in attrs[0]:
-                    nodes: dict = {
-                        node["pick_code"]: unescape_115_charref(node["file_name"]) 
-                        for node in data
-                    }
-                    for attr in attrs:
-                        if name := nodes.get(attr[f_pickcode]):
-                            attr[f_name] = name
-                else:
-                    nodes = {
-                        node["pick_code"]: (
-                            unescape_115_charref(node["file_name"]), 
-                            node["sha1"], 
-                        ) for node in data
-                    }
-                    for attr in attrs:
-                        if name_sha1 := nodes.get(attr[f_pickcode]):
-                            attr[f_name] = name_sha1[0]
-                            attr["sha1"] = name_sha1[1]
-            def ensure_names(attrs: Sequence[dict], /):
-                if not attrs:
-                    return attrs
-                elif async_:
-                    async def request(attrs=attrs, /):
-                        while True:
-                            resp = await file_skim(
-                                (a["id"] for a in attrs), 
-                                method="POST", 
-                                async_=True, 
-                                **request_kwargs, 
-                            )
-                            if resp["state"] or resp.get("error") != "参数错误。":
-                                break
-                        if resp.get("error") != "文件不存在":
-                            check_response(resp)
-                            update_attrs_by_data(attrs, resp["data"])
-                        return attrs
-                    return request()
-                else:
-                    while True:
-                        resp = file_skim(
-                            (a["id"] for a in attrs), 
-                            method="POST", 
-                            **request_kwargs, 
-                        )
-                        if resp["state"] or resp.get("error") != "参数错误。":
-                            break
-                    if resp.get("error") != "文件不存在":
-                        check_response(resp)
-                        update_attrs_by_data(attrs, resp["data"])
-                return attrs
-        it = conmap(ensure_names, it, max_workers=max_workers, async_=async_)
-    return chain_from_iterable(it, async_=async_)
-
-
-@overload
-def get_remaining_open_count(
-    client: str | PathLike | P115Client | P115OpenClient, 
-    app: str = "android", 
-    *, 
-    async_: Literal[False] = False, 
-    **request_kwargs, 
-) -> int:
-    ...
-@overload
-def get_remaining_open_count(
-    client: str | PathLike | P115Client | P115OpenClient, 
-    app: str = "android", 
-    *, 
-    async_: Literal[True], 
-    **request_kwargs, 
-) -> Coroutine[Any, Any, int]:
-    ...
-def get_remaining_open_count(
-    client: str | PathLike | P115Client | P115OpenClient, 
-    app: str = "android", 
-    *, 
-    async_: Literal[False, True] = False, 
-    **request_kwargs, 
-) -> int | Coroutine[Any, Any, int]:
-    """获取剩余的可打开下载链接数
-
-    .. note::
-        假设总数是 n，通常总数是 10，偶尔会调整，如果已经有 m 个被打开的链接，则返回的数字是 n-m
-
-    :param client: 115 客户端或 cookies
-    :param app: 使用指定 app（设备）的接口
-    :param async_: 是否异步
-    :param request_kwargs: 其它请求参数
-
-    :return: 个数
-    """
-    if isinstance(client, (str, PathLike)):
-        client = P115Client(client)
-    get_url = client.download_url
-    def gen_step():
-        cache: list = []
-        add_to_cache = cache.append
-        try:
-            if isinstance(client, P115OpenClient):
-                it: Iterator[dict] | AsyncIterator[dict] = iter_files(
-                    client, 
-                    normalize_attr=normalize_attr_simple, 
-                    id_to_dirnode=..., 
-                    app=app, 
-                    async_=async_, # type: ignore
-                    **request_kwargs, 
-                )
-            else:
-                it = iter_download_nodes(
-                    client, 
-                    app=app, 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
-            with with_iter_next(it) as get_next:
-                while True:
-                    attr = yield get_next()
-                    try:
-                        url = yield get_url(attr["pickcode"], app=app, async_=async_)
-                    except FileNotFoundError:
-                        continue
-                    request = Request(url, headers={"user-agent": ""})
-                    if async_:
-                        file = yield to_thread(urlopen, request)
-                    else:
-                        file = urlopen(request)
-                    add_to_cache(file)
-        finally:
-            for f in cache:
-                f.close()
-            return len(cache)
-    return run_gen_step(gen_step, async_)
 
 
 @overload
@@ -1230,5 +1096,85 @@ def download_file(
             return TaskResultTuple(False, e)
         else:
             return TaskResultTuple(True)
+    return run_gen_step(gen_step, async_)
+
+
+@overload
+def get_remaining_open_count(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> int:
+    ...
+@overload
+def get_remaining_open_count(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, int]:
+    ...
+def get_remaining_open_count(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> int | Coroutine[Any, Any, int]:
+    """获取剩余的可打开下载链接数
+
+    .. note::
+        假设总数是 n，通常总数是 10，偶尔会调整，如果已经有 m 个被打开的链接，则返回的数字是 n-m
+
+    :param client: 115 客户端或 cookies
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 个数
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    get_url = client.download_url
+    def gen_step():
+        cache: list = []
+        add_to_cache = cache.append
+        try:
+            if not isinstance(client, P115Client) or app == "open":
+                it: Iterator[dict] | AsyncIterator[dict] = iter_files(
+                    client, 
+                    normalize_attr=normalize_attr_simple, 
+                    id_to_dirnode=..., 
+                    app=app, 
+                    async_=async_, # type: ignore
+                    **request_kwargs, 
+                )
+            else:
+                it = iter_download_nodes(
+                    client, 
+                    app=app, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+            with with_iter_next(it) as get_next:
+                while True:
+                    attr = yield get_next()
+                    try:
+                        url = yield get_url(attr["pickcode"], app=app, async_=async_)
+                    except FileNotFoundError:
+                        continue
+                    request = Request(url, headers={"user-agent": ""})
+                    if async_:
+                        file = yield to_thread(urlopen, request)
+                    else:
+                        file = urlopen(request)
+                    add_to_cache(file)
+        finally:
+            for f in cache:
+                f.close()
+            return len(cache)
     return run_gen_step(gen_step, async_)
 

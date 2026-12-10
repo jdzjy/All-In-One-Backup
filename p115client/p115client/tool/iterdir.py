@@ -47,7 +47,7 @@ from ..type import DirNode
 from ..util import posix_escape_name, share_extract_payload, _colored_name
 
 from .attr import normalize_attr, _get_id, update_resp_ancestors, overview_attr
-from .iter_nodes import iter_nodes
+from .iter_nodes import iter_fs_nodes
 
 
 def get_id_to_dirnode(
@@ -350,7 +350,7 @@ def ensure_path[D: dict](
                 for attr in attrs:
                     yield Yield(bind(attr))
     else:
-        from .download import iter_download_nodes
+        from .iter_nodes import iter_download_nodes
         class BoolRaise:
             def __init__(self, /, exception):
                 self.exception = exception
@@ -593,7 +593,7 @@ def iterdir(
     if label_id > 0:
         app = "label"
         payload["label_id"] = label_id
-    return iter_nodes(
+    return iter_fs_nodes(
         client, 
         payload, 
         page_size=page_size, 
@@ -787,7 +787,7 @@ def iter_dirs(
     elif id_to_dirnode is ... and (with_path or with_ancestors):
         id_to_dirnode = {}
     cid = _get_id(cid)
-    from .download import iter_download_nodes
+    from .iter_nodes import iter_download_nodes
     attrs = iter_download_nodes(
         client, 
         cid, 
@@ -978,7 +978,7 @@ def iter_files(
         payload["suffix"] = suffix
     elif type != 99:
         payload["type"] = type
-    attrs = iter_nodes(
+    attrs = iter_fs_nodes(
         client, 
         payload=payload, 
         page_size=page_size, 
@@ -1090,7 +1090,7 @@ def iter_files_skim(
     if isinstance(client, (str, PathLike)):
         client = P115Client(client)
     cid = _get_id(cid)
-    from .download import iter_download_nodes
+    from .iter_nodes import iter_download_nodes
     return ensure_path(
         client, 
         iter_download_nodes(
@@ -1195,7 +1195,7 @@ def traverse_tree(
         id_to_dirnode = ID_TO_DIRNODE_CACHE[client.user_id]
     elif id_to_dirnode is ... and (with_path or with_ancestors):
         id_to_dirnode = {}
-    from .download import iter_download_nodes
+    from .iter_nodes import iter_download_nodes
     to_pickcode = client.to_pickcode
     def fulfill_dir_node(attr: dict, /) -> dict:
         attr["pickcode"] = to_pickcode(attr["id"], "fa")
@@ -1344,7 +1344,7 @@ def traverse_tree_dfs(
         depth0 = 0
     cid = _get_id(cid)
 
-    from .download import iter_download_nodes
+    from .iter_nodes import iter_download_nodes
 
     to_pickcode = client.to_pickcode
     def fulfill_dir_node(attr: dict, /) -> dict:
@@ -1733,7 +1733,7 @@ def traverse_walk(
         copy_id_to_dirnode = False
     cid = _get_id(cid)
 
-    from .download import iter_download_nodes
+    from .iter_nodes import iter_download_nodes
 
     to_pickcode = client.to_pickcode
     def fulfill_dir_node(attr: dict, /) -> dict:
@@ -1870,7 +1870,7 @@ def traverse_walk(
 @overload
 def search_iter(
     client: str | PathLike | P115Client | P115OpenClient, 
-    search_value: int | str = ".", 
+    search_value: int | str = "", 
     cid: int | str | Mapping = 0, 
     suffix: str = "", 
     type: int = 0, 
@@ -1889,7 +1889,7 @@ def search_iter(
 @overload
 def search_iter(
     client: str | PathLike | P115Client | P115OpenClient, 
-    search_value: int | str = ".", 
+    search_value: int | str = "", 
     cid: int | str | Mapping = 0, 
     suffix: str = "", 
     type: int = 0, 
@@ -1907,7 +1907,7 @@ def search_iter(
     ...
 def search_iter(
     client: str | PathLike | P115Client | P115OpenClient, 
-    search_value: int | str = ".", 
+    search_value: int | str = "", 
     cid: int | str | Mapping = 0, 
     suffix: str = "", 
     type: int = 0, 
@@ -2007,6 +2007,8 @@ def search_iter(
             else:
                 yield YieldFrom(map(normalize_attr, data_list))
             offset += len(data_list)
+            if offset >= resp["count"]:
+                break
             payload["offset"] = offset
     return run_gen_step_iter(gen_step, async_)
 
@@ -2821,6 +2823,8 @@ def share_search_iter(
             else:
                 yield YieldFrom(map(normalize_attr, data_list))
             offset += len(data_list)
+            if offset >= resp["count"]:
+                break
             payload["offset"] = offset
     return run_gen_step_iter(gen_step, async_)
 
@@ -3191,7 +3195,7 @@ def iter_keyed_ids[K](
 
     :return: 迭代器，返回 key 和 文件 id 的元组
     """
-    from .download import iter_download_nodes
+    from .iter_nodes import iter_download_nodes
     request_kwargs["app"] = "os_windows"
     return do_map(
         lambda info, /: ((info["sha1"], info["fs"]), _get_id(info["pc"])), 

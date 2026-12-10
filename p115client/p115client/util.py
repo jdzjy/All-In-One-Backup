@@ -27,7 +27,7 @@ from re import compile as re_compile
 from string import ascii_uppercase, digits, hexdigits
 from typing import (
     cast, overload, Any, AsyncContextManager, ContextManager, Final, 
-    Literal, NotRequired, TypedDict, 
+    Literal, TypedDict, 
 )
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -161,7 +161,12 @@ def _load_all_sub_modules():
                 f_globals[attr] = getattr(module, attr)
 
 
-def _colored_name(name: str, is_dir: bool = False, /) -> str:
+def _colored_name(
+    name: str, 
+    is_dir: bool = False, 
+    /, 
+    _archive_part_search=re_compile(r"\.(?i:(?:zip|7z)\.[0-9]{3,}|(?:r|z)[0-9]{2,})$").search, 
+) -> str:
     if is_dir:
         return f"\x1b[36;1;4m{name}\x1b[0m/"
     else:
@@ -179,7 +184,7 @@ def _colored_name(name: str, is_dir: bool = False, /) -> str:
                 fg_color_str = "31;"
             elif suffix in ACTUAL_TYPE_TO_SUFFIXES[4]:
                 fg_color_str = "34;"
-            elif suffix in ACTUAL_TYPE_TO_SUFFIXES[5]:
+            elif suffix in ACTUAL_TYPE_TO_SUFFIXES[5] or _archive_part_search(name):
                 fg_color_str = "35;"
             elif suffix in ACTUAL_TYPE_TO_SUFFIXES[6]:
                 fg_color_str = "38;5;166;"

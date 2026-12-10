@@ -30,7 +30,7 @@ from iterutils import (
     through, with_iter_next, 
 )
 
-from .attr import _get_id
+from .attr import _get_id, _get_pickcode
 from ..client import check_response, P115Client, P115OpenClient
 from ..exception import P115BusyOSError
 from ..type import P115URL
@@ -2310,8 +2310,6 @@ def copyfile(
         if app in ("", "web", "desktop", "aps"):
             fs_copy = client.fs_copy
         else:
-            if isinstance(id, Mapping):
-                get_url = partial(get_url, app=app)
             fs_copy = partial(client.fs_copy_app, app=app)
     def gen_step():
         nonlocal pid, name
@@ -2320,7 +2318,7 @@ def copyfile(
             attr: Mapping = id
         else:
             url = yield get_url(
-                client.to_pickcode(id), 
+                id, 
                 async_=async_, 
                 **request_kwargs, 
             )
@@ -2341,7 +2339,7 @@ def copyfile(
                 nonlocal url
                 if url is None:
                     url = yield get_url(
-                        attr.get("pickcode") or client.to_pickcode(attr["id"]), 
+                        _get_pickcode(client, attr), 
                         async_=async_, 
                         **request_kwargs, 
                     )
@@ -2420,7 +2418,7 @@ def renamefile(
     """
     if isinstance(client, (str, PathLike)):
         client = P115Client(client)
-    if app == "open" or not isinstance(client, P115Client):
+    if not isinstance(client, P115Client) or app == "open":
         get_url: Callable = client.download_url_open
         fs_move: Callable = client.fs_move_open
         upload_file_init: Callable = client.upload_file_init_open
@@ -2434,8 +2432,6 @@ def renamefile(
             fs_delete = client.fs_delete
             fs_rename = client.fs_rename
         else:
-            if isinstance(id, Mapping):
-                get_url = partial(get_url, app=app)
             fs_move = partial(client.fs_move_app, app=app)
             fs_delete = partial(client.fs_delete_app, app=app)
             fs_rename = partial(client.fs_rename_app, app=app)
@@ -2446,7 +2442,7 @@ def renamefile(
             attr: Mapping = id
         else:
             url = yield get_url(
-                client.to_pickcode(id), 
+                id, 
                 async_=async_, 
                 **request_kwargs, 
             )
@@ -2475,7 +2471,7 @@ def renamefile(
                 nonlocal url
                 if url is None:
                     url = yield get_url(
-                        attr.get("pickcode") or client.to_pickcode(attr["id"]), 
+                        _get_pickcode(client, attr), 
                         async_=async_, 
                         **request_kwargs, 
                     )
@@ -2504,7 +2500,7 @@ def renamefile(
 
 @overload
 def transferfile(
-    client_from: str | PathLike | P115Client | P115OpenClient, 
+    client: str | PathLike | P115Client | P115OpenClient, 
     client_to: str | PathLike | P115Client | P115OpenClient, 
     id: int | str | Mapping, 
     /, 
@@ -2518,7 +2514,7 @@ def transferfile(
     ...
 @overload
 def transferfile(
-    client_from: str | PathLike | P115Client | P115OpenClient, 
+    client: str | PathLike | P115Client | P115OpenClient, 
     client_to: str | PathLike | P115Client | P115OpenClient, 
     id: int | str | Mapping, 
     /, 
@@ -2531,7 +2527,7 @@ def transferfile(
 ) -> Coroutine[Any, Any, dict]:
     ...
 def transferfile(
-    client_from: str | PathLike | P115Client | P115OpenClient, 
+    client: str | PathLike | P115Client | P115OpenClient, 
     client_to: str | PathLike | P115Client | P115OpenClient, 
     id: int | str | Mapping, 
     /, 
@@ -2542,29 +2538,27 @@ def transferfile(
     async_: Literal[False, True] = False, 
     **request_kwargs, 
 ) -> dict | Coroutine[Any, Any, dict]:
-    """从一个 115 网盘，转移文件到另一个 115 网盘
+    """从一个 115 网盘，复制文件到另一个 115 网盘
 
-    :param client_from: 115 客户端或 cookies，文件来自这个网盘
-    :param client_to: 115 客户端或 cookies，文件去往这个网盘
-    :param id: 文件的 id、pickcode 或信息字典，关联在 `client_from`
-    :param name: 复制后的新名字，如果为空则名字相同，关联在 `client_to`
-    :param pid: 目录的 id 或 pickcode，，关联在 `client_to`
+    :param client: 115 客户端或 cookies，这个网盘是文件来源
+    :param client_to: 115 客户端或 cookies，这个网盘是文件去向
+    :param id: 来源文件的 id、pickcode 或信息字典，关联在 ``client``
+    :param name: 复制后的新名字，如果为空则名字相同，关联在 ``client_to``
+    :param pid: 目录的 id 或 pickcode，，关联在 ``client_to``
     :param app: 使用指定 app（设备）的接口
     :param async_: 是否异步
     :param request_kwargs: 其它请求参数
 
     :return: 接口响应信息
     """
-    if isinstance(client_from, (str, PathLike)):
-        client_from = P115Client(client_from)
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
     if isinstance(client_to, (str, PathLike)):
         client_to = P115Client(client_to)
-    if not isinstance(client_from, P115Client) or app == "open":
-        get_url: Callable = client_from.download_url_open
+    if not isinstance(client, P115Client) or app == "open":
+        get_url: Callable = client.download_url_open
     else:
-        get_url = client_from.download_url
-        if isinstance(id, Mapping):
-            get_url = partial(get_url, app=app)
+        get_url = client.download_url
     if not isinstance(client_to, P115Client) or app == "open":
         upload_file_init: Callable = client_to.upload_file_init_open
     else:
@@ -2576,7 +2570,7 @@ def transferfile(
             attr: Mapping = id
         else:
             url = yield get_url(
-                client_from.to_pickcode(id), 
+                id, 
                 async_=async_, 
                 **request_kwargs, 
             )
@@ -2589,7 +2583,7 @@ def transferfile(
             nonlocal url
             if url is None:
                 url = yield get_url(
-                    attr.get("pickcode") or client_from.to_pickcode(attr["id"]), 
+                    _get_pickcode(client, attr), 
                     async_=async_, 
                     **request_kwargs, 
                 )
@@ -2614,5 +2608,5 @@ def transferfile(
     return run_gen_step(gen_step, async_)
 
 # TODO: 增加 batch_revert 方法
-# TODO: 对于移动、删除、还原，一次之后，再罗列就可以不包括被操作过的，因此可以优化
+# TODO: 对于移动、删除、还原，一次操作之后，再罗列文件列表时，就可以不包括被操作过的，因此可以优化
 # TODO: 增加批量修改封面、设置共享等

@@ -2,10 +2,11 @@
 # encoding: utf-8
 
 __all__ = [
-    "iter_nodes", "iter_nodes_by_file", "iter_nodes_by_file_skim", "iter_nodes_by_info", 
-    "iter_nodes_by_supervision", "iter_nodes_by_supervision_list", "iter_nodes_by_update", 
-    "iter_nodes_by_event",  "iter_nodes_by_browse_event", "iter_nodes_by_label", 
-    "iter_nodes_by_star", "iter_nodes_and_ancestors", "iter_nodes_with_path", 
+    "iter_fs_nodes", "iter_download_nodes", "iter_nodes", "iter_nodes_and_ancestors", 
+    "iter_nodes_by_file_skim", "iter_nodes_by_supervision_list", "iter_nodes_by_label", 
+    "iter_nodes_by_file", "iter_nodes_by_supervision", "iter_nodes_by_info", 
+    "iter_nodes_by_update", "iter_nodes_by_event",  "iter_nodes_by_browse_event", 
+    "iter_nodes_by_star", "iter_nodes_by_downurl", 
 ]
 __doc__ = "这个模块提供了一些和罗列节点信息有关的函数"
 
@@ -13,11 +14,11 @@ from asyncio import sleep as async_sleep
 from base64 import b85encode
 from collections.abc import (
     AsyncIterable, AsyncIterator, Callable, Iterable, Iterator, 
-    Mapping, MutableMapping
+    Mapping, MutableMapping, Sequence, 
 )
 from functools import partial
 from itertools import batched, filterfalse
-from os import PathLike
+from os import process_cpu_count, PathLike
 from operator import itemgetter
 from time import sleep, time
 from types import EllipsisType
@@ -25,13 +26,15 @@ from typing import cast, overload, Any, Literal
 from uuid import uuid4
 from warnings import warn
 
-from concurrenttools import conmap
+from concurrenttools import conmap, iter_page, iter_page_multi
+from http_response import get_status_code, is_timeouterror
 from iterutils import (
-    chunked, as_gen_step, chain_from_iterable, run_gen_step_iter, 
-    with_iter_next, map as do_map, filter as do_filter, Yield, 
+    chunked, as_gen_step, chain_from_iterable, run_gen_step_iter, with_iter_next, 
+    map as do_map, filter as do_filter, Yield, YieldFrom, 
 )
+from p115pickcode import to_id
 
-from ..client import check_response, P115Client, P115OpenClient
+from ..client import check_response, json_maybe_decrypt_parse, P115Client, P115OpenClient
 from ..const import ID_TO_DIRNODE_CACHE
 from ..exception import P115Warning
 from ..util import posix_escape_name, unescape_115_charref
@@ -44,8 +47,9 @@ from .fs_files import fs_files_iter
 from .life import iter_life_behavior_once, life_show
 
 
+# TODO: 允许指定终点 offset，在此 offset 之后的数据不会被罗列
 @overload
-def iter_nodes(
+def iter_fs_nodes(
     client: str | PathLike | P115Client | P115OpenClient, 
     payload: int | str | dict = 0, 
     page_size: int = 0, 
@@ -66,7 +70,7 @@ def iter_nodes(
 ) -> Iterator[dict]:
     ...
 @overload
-def iter_nodes(
+def iter_fs_nodes(
     client: str | PathLike | P115Client | P115OpenClient, 
     payload: int | str | dict = 0, 
     page_size: int = 0, 
@@ -86,7 +90,7 @@ def iter_nodes(
     **request_kwargs, 
 ) -> AsyncIterator[dict]:
     ...
-def iter_nodes(
+def iter_fs_nodes(
     client: str | PathLike | P115Client | P115OpenClient, 
     payload: int | str | dict = 0, 
     page_size: int = 0, 
@@ -105,7 +109,10 @@ def iter_nodes(
     async_: Literal[False, True] = False, 
     **request_kwargs, 
 ) -> Iterator[dict] | AsyncIterator[dict]:
-    """迭代目录，获取文件信息
+    """迭代目录、标签、星标，获取文件信息
+
+    .. note::
+        这个函数可以罗列某个目录、标签（``app="label"``）、星标（``payload={"star": 1}``）下的所有文件或目录，支持一些筛选条件
 
     .. tip::
         当 ``app="web"`` 时，还可以获取其它 ``aid`` 的文件列表，例如，你可以用下面的代码获取所有已经被永久删除且不超过 200 MB 的文件信息
@@ -113,12 +120,12 @@ def iter_nodes(
         .. code:: python
 
             from p115client import P115Client
-            from p115client.tool import iter_nodes
+            from p115client.tool import iter_fs_nodes
 
             client = P115Client.from_path()
 
             # NOTE: 你还可以指定 suffix 或 type，做进一步筛选
-            files = list(iter_nodes(
+            files = list(iter_fs_nodes(
                 client, 
                 {"aid": 120, "show_dir": 0, "max_size": 1024*1024*200}, 
                 max_workers=None， 
@@ -129,11 +136,11 @@ def iter_nodes(
         .. code:: python
 
             from p115client import P115Client
-            from p115client.tool import iter_nodes
+            from p115client.tool import iter_fs_nodes
             client = P115Client.from_path()
 
-            folders = list(iter_nodes(client, {"aid": 120, "nf": 1}, max_workers=None))
-            files = list(iter_nodes(client, {"aid": 120, "show_dir": 0}, max_workers=None, cooldown=0.1))
+            folders = list(iter_fs_nodes(client, {"aid": 120, "nf": 1}, max_workers=None))
+            files = list(iter_fs_nodes(client, {"aid": 120, "show_dir": 0}, max_workers=None, cooldown=0.1))
 
     :param client: 115 客户端或 cookies
     :param payload: 请求参数（字典）或 id 或 pickcode
@@ -257,10 +264,18 @@ def iter_nodes(
 
 
 @overload
-def iter_nodes_by_file(
+def iter_download_nodes(
     client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    pickcodes: str | int | Mapping | Iterable[str | int | Mapping] = "", 
+    page_size: int = 5000, 
+    files: bool = True, 
+    ensure_name: bool = False, 
+    use_supervision: bool = False, 
+    get_raw: bool = False, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    ordered: bool = False, 
+    cooldown: float = 0, 
+    max_page: int = 0, 
     max_workers: None | int = 0, 
     app: str = "web", 
     *, 
@@ -269,10 +284,18 @@ def iter_nodes_by_file(
 ) -> Iterator[dict]:
     ...
 @overload
-def iter_nodes_by_file(
+def iter_download_nodes(
     client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    pickcodes: str | int | Mapping | Iterable[str | int | Mapping] = "", 
+    page_size: int = 5000, 
+    files: bool = True, 
+    ensure_name: bool = False, 
+    use_supervision: bool = False, 
+    get_raw: bool = False, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    ordered: bool = False, 
+    cooldown: float = 0, 
+    max_page: int = 0, 
     max_workers: None | int = 0, 
     app: str = "web", 
     *, 
@@ -280,26 +303,510 @@ def iter_nodes_by_file(
     **request_kwargs, 
 ) -> AsyncIterator[dict]:
     ...
-def iter_nodes_by_file(
+def iter_download_nodes(
     client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    pickcodes: str | int | Mapping | Iterable[str | int | Mapping] = "", 
+    page_size: int = 5000, 
+    files: bool = True, 
+    ensure_name: bool = False, 
+    use_supervision: bool = False, 
+    get_raw: bool = False, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = ..., 
+    ordered: bool = False, 
+    cooldown: float = 0, 
+    max_page: int = 0, 
     max_workers: None | int = 0, 
     app: str = "web", 
     *, 
     async_: Literal[False, True] = False, 
     **request_kwargs, 
 ) -> Iterator[dict] | AsyncIterator[dict]:
-    """获取一组 id 的信息
-
-    .. caution::
-        风控比较严重，请谨慎使用
+    """获取一个目录内所有的文件或者目录的信息（简略）
 
     :param client: 115 客户端或 cookies
-    :param ids: 一组文件或目录的 id
-    :param normalize_attr: 把数据进行转换处理，使之便于阅读
+    :param pickcodes: 若干个目录的 pickcode 或 id，如果为空，则是根目录
+    :param page_size: 分页大小，取值范围 1~5000
+    :param files: 如果为 True，则只获取文件，否则只获取目录
+    :param ensure_name: 确保返回数据中有 "name" 字段
+    :param use_supervision: 如果为 True，则调用 ``client.fs_supervison_list``，虽然稍慢，但会得到更多信息（"is_collect" 和 "type" 等）
+    :param get_raw: 返回原始数据
+    :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典
+    :param ordered: 是否按 page 升序输出
+    :param cooldown: 接口调用冷却时间，单位：秒
+    :param max_page: 最大页数，如果 <= 0，则不作限定。如果可调用，不接受参数时，直接调用它以获取最大页数，否则，接受 call 的返回数据来获取最大页数
     :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
     :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 迭代器，产生文件或者目录的简略信息
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    if max_workers is None or max_workers < 0:
+        max_workers = 20 if async_ else min(32, (process_cpu_count() or 1) + 4)
+    if not 0 < page_size <= 5000:
+        page_size = 5000
+    get_nodes: Callable
+    if files:
+        if app in ("", "web", "desktop", "aps"):
+            get_nodes = client.download_files
+        else:
+            get_nodes = partial(client.download_files_app, app=app)
+    else:
+        ensure_name = False
+        if app in ("", "web", "desktop", "aps"):
+            get_nodes = client.download_folders
+        else:
+            get_nodes = partial(client.download_folders_app, app=app)
+        if id_to_dirnode is None:
+            id_to_dirnode = ID_TO_DIRNODE_CACHE[client.user_id]
+    def parse(_, content: bytes, /) -> dict:
+        resp = json_maybe_decrypt_parse(_, content)
+        check_response(resp)
+        data = resp["data"]
+        if not get_raw and (attrs := data.get("list")):
+            if files:
+                for i, info in enumerate(attrs):
+                    attrs[i] = {
+                        "is_dir": False, 
+                        "id": to_id(info["pc"]), 
+                        "pickcode": info["pc"], 
+                        "parent_id": int(info["pid"]), 
+                        "size": info["fs"], 
+                    }
+                    if "sha1" in info:
+                        attrs[i]["sha1"] = info["sha1"]
+            else:
+                for i, info in enumerate(attrs):
+                    attrs[i] = {
+                        "is_dir": True, 
+                        "id": int(info["fid"]), 
+                        "name": info["fn"], 
+                        "parent_id": int(info["pid"]), 
+                    }
+                if id_to_dirnode is not ... and id_to_dirnode is not None:
+                    for attr in attrs:
+                        id_to_dirnode[attr["id"]] = (attr["name"], attr["parent_id"])
+        return data
+    call = partial(get_nodes, **dict(request_kwargs, parse=parse, async_=async_))
+    is_multi = True
+    if isinstance(pickcodes, (int, str, Mapping)):
+        pickcode = _get_pickcode(client, pickcodes)
+        if pickcode:
+            is_multi = False
+        else:
+            pickcodes = ()
+    else:
+        pickcodes = tuple(dict.fromkeys(_get_pickcode(client, pc) for pc in pickcodes))
+        if not pickcodes or "" in pickcodes:
+            pickcodes = ()
+        elif len(pickcodes) == 1:
+            pickcode = pickcodes[0]
+            is_multi = False
+    if is_multi:
+        from .iterdir import iterdir
+        def gen_step():
+            nonlocal pickcodes
+            pickcodes = cast(Sequence[str], pickcodes)
+            if not pickcodes:
+                pickcodes = []
+                add_pickcode = pickcodes.append
+                attrs: list[dict] = []
+                add_attr = attrs.append
+                with with_iter_next(iterdir(
+                    client, 
+                    ensure_file=None if files else False, 
+                    normalize_attr=normalize_attr_simple, 
+                    id_to_dirnode=id_to_dirnode, 
+                    raise_for_changed_count=True, 
+                    app="web", 
+                    async_=async_, 
+                    **request_kwargs, 
+                )) as get_next:
+                    while True:
+                        attr = yield get_next()
+                        if get_raw:
+                            if attr["is_dir"]:
+                                if not files:
+                                    add_attr({
+                                        "fid": attr["id"], 
+                                        "fn": attr["name"], 
+                                        "pid": attr["parent_id"], 
+                                    })
+                                add_pickcode(attr["pickcode"])
+                            elif files:
+                                add_attr({
+                                    "pid": attr["parent_id"], 
+                                    "pc": attr["pickcode"], 
+                                    "fn": attr["name"], 
+                                    "fs": attr["size"], 
+                                    "sha1": attr["sha1"], 
+                                })
+                        else:
+                            if attr["is_dir"]:
+                                if not files:
+                                    add_attr(attr)
+                                add_pickcode(attr["pickcode"])
+                            elif files:
+                                add_attr(attr)
+                if attrs:
+                    yield Yield(attrs)
+                del add_pickcode, attrs, add_attr
+            if ordered:
+                for pickcode in pickcodes:
+                    yield YieldFrom(iter_download_nodes(
+                        client, 
+                        pickcode, 
+                        page_size=page_size, 
+                        files=files, 
+                        ensure_name=ensure_name, 
+                        get_raw=get_raw, 
+                        id_to_dirnode=id_to_dirnode, 
+                        ordered=True, 
+                        cooldown=cooldown, 
+                        max_workers=max_workers,  
+                        app=app, 
+                        async_=async_, 
+                        **request_kwargs, 
+                    ))
+            else:
+                with with_iter_next(iter_page_multi(
+                    call, 
+                    ({"pickcode": pc} for pc in pickcodes), 
+                    check_for_stop=lambda _, _2, resp: not resp["has_next_page"], 
+                    retry_for_exception=lambda e, /: is_timeouterror(e) or isinstance(e, Exception) and 0 < get_status_code(e) < 400, 
+                    page_size=page_size, 
+                    key_page_size="per_page", 
+                    cooldown=cooldown, 
+                    max_workers=max_workers, 
+                    async_=async_, # type: ignore
+                )) as get_next:
+                    while True:
+                        resp = yield get_next()
+                        check_response(resp)
+                        if ls := resp.get("list"):
+                            yield Yield(ls)
+    else:
+        def gen_step():
+            with with_iter_next(iter_page(
+                call, 
+                {"pickcode": pickcode}, 
+                check_for_stop=lambda _, _2, resp: not resp["has_next_page"], 
+                retry_for_exception=lambda e, /: is_timeouterror(e) or isinstance(e, Exception) and 0 < get_status_code(e) < 400, 
+                page_size=page_size, 
+                max_page=max_page, 
+                key_page_size="per_page", 
+                ordered=ordered, 
+                cooldown=cooldown, 
+                max_workers=max_workers, 
+                async_=async_, # type: ignore
+            )) as get_next:
+                while True:
+                    resp = yield get_next()
+                    check_response(resp)
+                    if ls := resp.get("list"):
+                        yield Yield(ls)
+    it = run_gen_step_iter(gen_step, async_)
+    if ensure_name:
+        if use_supervision:
+            if app in ("", "web", "desktop", "aps"):
+                fs_supervision_list: Callable = client.fs_supervision_list
+            else:
+                fs_supervision_list = client.fs_supervision_list_app
+            def update_attrs_by_data(attrs, data, /):
+                if get_raw:
+                    for attr in attrs:
+                        if info := data.get(attr["pc"]):
+                            attr["fn"] = info["file_name"]
+                            attr["sha1"] = info["file_sha1"]
+                else:
+                    for attr in attrs:
+                        if info := data.get(attr["pickcode"]):
+                            attr.update(normalize_attr_simple(info))
+            def ensure_names(attrs: Sequence[dict], /):
+                if not attrs:
+                    return attrs
+                get_key = itemgetter("pc" if get_raw else "pickcode")
+                if async_:
+                    async def request(attrs=attrs, /):
+                        resp = await fs_supervision_list(
+                            map(get_key, attrs), 
+                            async_=True, 
+                            **request_kwargs, 
+                        )
+                        if resp.get("error") != "文件不存在":
+                            check_response(resp)
+                            update_attrs_by_data(attrs, resp["data"])
+                        return attrs
+                    return request()
+                else:
+                    resp = fs_supervision_list(
+                        map(get_key, attrs), 
+                        **request_kwargs, 
+                    )
+                    check_response(resp)
+                    update_attrs_by_data(attrs, resp["data"])
+                return attrs
+        else:
+            file_skim = client.fs_file_skim
+            def update_attrs_by_data(attrs, data, /):
+                if get_raw:
+                    f_pickcode, f_name = "pc", "fn"
+                else:
+                    f_pickcode, f_name = "pickcode", "name"
+                if "sha1" in attrs[0]:
+                    nodes: dict = {
+                        node["pick_code"]: unescape_115_charref(node["file_name"]) 
+                        for node in data
+                    }
+                    for attr in attrs:
+                        if name := nodes.get(attr[f_pickcode]):
+                            attr[f_name] = name
+                else:
+                    nodes = {
+                        node["pick_code"]: (
+                            unescape_115_charref(node["file_name"]), 
+                            node["sha1"], 
+                        ) for node in data
+                    }
+                    for attr in attrs:
+                        if name_sha1 := nodes.get(attr[f_pickcode]):
+                            attr[f_name] = name_sha1[0]
+                            attr["sha1"] = name_sha1[1]
+            def ensure_names(attrs: Sequence[dict], /):
+                if not attrs:
+                    return attrs
+                elif async_:
+                    async def request(attrs=attrs, /):
+                        while True:
+                            resp = await file_skim(
+                                (a["id"] for a in attrs), 
+                                method="POST", 
+                                async_=True, 
+                                **request_kwargs, 
+                            )
+                            if resp["state"] or resp.get("error") != "参数错误。":
+                                break
+                        if resp.get("error") != "文件不存在":
+                            check_response(resp)
+                            update_attrs_by_data(attrs, resp["data"])
+                        return attrs
+                    return request()
+                else:
+                    while True:
+                        resp = file_skim(
+                            (a["id"] for a in attrs), 
+                            method="POST", 
+                            **request_kwargs, 
+                        )
+                        if resp["state"] or resp.get("error") != "参数错误。":
+                            break
+                    if resp.get("error") != "文件不存在":
+                        check_response(resp)
+                        update_attrs_by_data(attrs, resp["data"])
+                return attrs
+        it = conmap(ensure_names, it, max_workers=max_workers, async_=async_)
+    return chain_from_iterable(it, async_=async_)
+
+
+@overload
+def iter_nodes(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    skim: bool = True, 
+    all_pickcodes: bool = False, 
+    with_ancestors: bool = False, 
+    with_path: bool = False, 
+    path_already: bool = False, 
+    escape: None | bool | Callable[[str], str] = True, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = None, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> Iterator[dict]:
+    ...
+@overload
+def iter_nodes(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    skim: bool = True, 
+    all_pickcodes: bool = False, 
+    with_ancestors: bool = False, 
+    with_path: bool = False, 
+    path_already: bool = False, 
+    escape: None | bool | Callable[[str], str] = True, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = None, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> AsyncIterator[dict]:
+    ...
+def iter_nodes(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    skim: bool = True, 
+    all_pickcodes: bool = False, 
+    with_ancestors: bool = False, 
+    with_path: bool = False, 
+    path_already: bool = False, 
+    escape: None | bool | Callable[[str], str] = True, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = None, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> Iterator[dict] | AsyncIterator[dict]:
+    """获取一组 id 的信息
+
+    :param client: 115 客户端或 cookies
+    :param ids: 一组目录的 id 或 pickcode（如果包括文件，则会被忽略）
+    :param skim: 是否只获取简略信息，如果为 False，则获取各种完整信息
+    :param all_pickcodes: 保证 ``ids`` 里全都是/有 pickcode（此时就可以直接用 ``client.fs_supervision_list()`` 接口，节约一些时间）
+    :param with_ancestors: 文件信息中是否要包含 "ancestors"
+    :param with_path: 文件信息中是否要包含 "path"
+    :param escape: 对文件名进行转义
+
+        - 如果为 None，则不处理；否则，这个函数用来对文件名中某些符号进行转义，例如 "/" 等
+        - 如果为 True，则使用 `posixpatht.escape`，会对文件名中 "/"，或单独出现的 "." 和 ".." 用 "\\" 进行转义
+        - 如果为 False，则使用 `posix_escape_name` 函数对名字进行转义，会把文件名中的 "/" 转换为 "|"
+        - 如果为 Callable，则用你所提供的调用，以获取转义后的名字
+
+    :param path_already: 如果为 True，则说明 ``id_to_dirnode`` 中已经具备构建路径所需要的目录节点，所以不会再去拉取目录节点的信息
+    :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典，如果为 ...，则忽略
+    :param batch_size: 批次大小，分批次，每次提交的 id 数
+    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
+    :param sleep_interval: （``skim=False``时）拉取文件列表时，发现文件数不对时，睡眠一定时间后重试
+    :param no_deletion: （``skim=False``时）确定所有 id 都是有效的，不会有已被删除的
+    :param replace_label: （``skim=False``时）是否替换所有标签，如果为 True，速度会快得多，但会清空所有标签
+    :param app: （``skim=False``时）使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 迭代器，产生详细的信息
+    """
+    from .iterdir import ensure_path
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    payload: dict = {}
+    if batch_size > 0:
+        payload["batch_size"] = batch_size
+    if skim:
+        if all_pickcodes:
+            call_iter: Callable = iter_nodes_by_supervision_list
+            request_kwargs["app"] = app
+        else:
+            call_iter = iter_nodes_by_file_skim
+            payload["ensure_parent_id"] = True
+    else:
+        call_iter = iter_nodes_by_label
+        payload["sleep_interval"] = sleep_interval
+        payload["no_deletion"] = no_deletion
+        payload["replace_label"] = replace_label
+        request_kwargs["app"] = app
+    it = call_iter(
+        client, 
+        ids, 
+        max_workers=max_workers, 
+        **payload, 
+        async_=async_, 
+        **request_kwargs, 
+    )
+    if with_path or with_ancestors:
+        request_kwargs["app"] = app
+        it = ensure_path(
+            client, 
+            it, 
+            cid=None, 
+            with_ancestors=with_ancestors, 
+            with_path=with_path, 
+            path_already=path_already, 
+            escape=escape, 
+            id_to_dirnode=id_to_dirnode, 
+            async_=async_, 
+            **request_kwargs, 
+        )
+    return it
+
+
+@overload
+def iter_nodes_and_ancestors(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    skim: bool = True, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = None, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> Iterator[dict]:
+    ...
+@overload
+def iter_nodes_and_ancestors(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    skim: bool = True, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = None, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> AsyncIterator[dict]:
+    ...
+def iter_nodes_and_ancestors(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    skim: bool = True, 
+    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = None, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> Iterator[dict] | AsyncIterator[dict]:
+    """获取一组 id 以及它们的祖先节点的信息
+
+    :param client: 115 客户端或 cookies
+    :param ids: 一组目录的 id 或 pickcode（如果包括文件，则会被忽略）
+    :param skim: 是否只获取简略信息，如果为 False，则获取各种完整信息
+    :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典，如果为 ...，则忽略
+    :param batch_size: 批次大小，分批次，每次提交的 id 数
+    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
+    :param sleep_interval: （``skim=False``时）拉取文件列表时，发现文件数不对时，睡眠一定时间后重试
+    :param no_deletion: （``skim=False``时）确定所有 id 都是有效的，不会有已被删除的
+    :param replace_label: （``skim=False``时）是否替换所有标签，如果为 True，速度会快得多，但会清空所有标签
+    :param app: （``skim=False``时）使用指定 app（设备）的接口
     :param async_: 是否异步
     :param request_kwargs: 其它请求参数
 
@@ -307,29 +814,44 @@ def iter_nodes_by_file(
     """
     if isinstance(client, (str, PathLike)):
         client = P115Client(client)
-    if app in ("", "web", "desktop", "aps"):
-        fs_file: Callable = client.fs_file
+    if id_to_dirnode is None:
+        id_to_dirnode = ID_TO_DIRNODE_CACHE[client.user_id]
+    elif id_to_dirnode is ...:
+        id_to_dirnode = {}
+    payload: dict = {}
+    if batch_size > 0:
+        payload["batch_size"] = batch_size
+    if skim:
+        call_iter: Callable = iter_nodes_by_file_skim
+        payload["ensure_parent_id"] = True
     else:
-        fs_file = client.fs_file_app
-    def project(resp: dict, /) -> None | dict:
-        if "已删除" in resp.get("message", ""):
-            return None
-        check_response(resp)
-        info = resp["data"]
-        if not isinstance(info, dict):
-            info = info[0]
-        if normalize_attr is not None:
-            info = normalize_attr(info)
-        return info
-    return do_filter(None, do_map(
-        project, 
-        conmap(
-            partial(fs_file, async_=async_, **request_kwargs), 
-            map(_get_id, ids), 
-            max_workers=max_workers, 
-            async_=async_, # type: ignore
-        ), 
-    ))
+        call_iter = iter_nodes_by_label
+        payload["sleep_interval"] = sleep_interval
+        payload["no_deletion"] = no_deletion
+        payload["replace_label"] = replace_label
+        request_kwargs["app"] = app
+    def gen_step():
+        fids = set(map(_get_id, ids))
+        add_fid = fids.add
+        while fids:
+            with with_iter_next(call_iter(
+                client, 
+                tuple(fids), 
+                **payload, 
+                max_workers=max_workers, 
+                async_=async_, 
+                **request_kwargs, 
+            )) as get_next:
+                fids.clear()
+                while True:
+                    attr = yield get_next()
+                    fid, pid = attr["id"], attr["parent_id"]
+                    if attr["is_dir"] and fid not in id_to_dirnode:
+                        id_to_dirnode[fid] = (attr["name"], pid)
+                    if pid and pid not in id_to_dirnode:
+                        add_fid(pid)
+                    yield Yield(attr)
+    return run_gen_step_iter(gen_step, async_)
 
 
 @overload
@@ -409,9 +931,468 @@ def iter_nodes_by_file_skim(
             get_nodes, 
             chunked(ids, batch_size), 
             max_workers=max_workers, 
-            async_=async_, # type: ignore 
+            async_=async_, 
         ), 
     )
+
+
+@overload
+def iter_nodes_by_supervision_list(
+    client: str | PathLike | P115Client, 
+    pickcodes: Iterable[str | Mapping], 
+    batch_size: int = 40_000, 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    max_workers: None | int = 0, 
+    app: str = "web", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> Iterator[dict]:
+    ...
+@overload
+def iter_nodes_by_supervision_list(
+    client: str | PathLike | P115Client, 
+    pickcodes: Iterable[str | Mapping], 
+    batch_size: int = 40_000, 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    max_workers: None | int = 0, 
+    app: str = "web", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> AsyncIterator[dict]:
+    ...
+def iter_nodes_by_supervision_list(
+    client: str | PathLike | P115Client, 
+    pickcodes: Iterable[str | Mapping], 
+    batch_size: int = 40_000, 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    max_workers: None | int = 0, 
+    app: str = "web", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> Iterator[dict] | AsyncIterator[dict]:
+    """获取一组 pickcode 的信息
+
+    .. caution::
+        pickcode 必须是实际的值，不能自己计算出来，不然会和数据库的对不上，导致搜索失败
+
+    :param client: 115 客户端或 cookies
+    :param pickcodes: 一组文件或目录的 pickcode
+    :param batch_size: 批次大小，分批次，每次提交的 pickcode 数
+    :param normalize_attr: 把数据进行转换处理，使之便于阅读
+    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 迭代器，产生详细的信息
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    if app in ("", "web", "desktop", "aps"):
+        fs_supervision_list: Callable = client.fs_supervision_list
+    else:
+        fs_supervision_list = client.fs_supervision_list_app
+        request_kwargs["app"] = app
+    @as_gen_step
+    def get_nodes(pickcodes: dict, /):
+        resp = yield fs_supervision_list(
+            (_get_pickcode(client, p) for p in pickcodes), 
+            async_=async_, 
+            **request_kwargs, 
+        )
+        check_response(resp)
+        it: Iterator[dict] = filterfalse(itemgetter("check_code"), resp["data"])
+        if normalize_attr is not None:
+            it = map(normalize_attr, resp["data"].values())
+        return it
+    return chain_from_iterable(conmap(
+        get_nodes, 
+        chunked(pickcodes, batch_size), 
+        max_workers=max_workers, 
+        async_=async_, 
+    ))
+
+
+@overload
+def iter_nodes_by_label(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = 0, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> Iterator[dict]:
+    ...
+@overload
+def iter_nodes_by_label(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = 0, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> AsyncIterator[dict]:
+    ...
+def iter_nodes_by_label(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    batch_size: int = 5_000, 
+    max_workers: None | int = 0, 
+    sleep_interval: float = 1, 
+    no_deletion: bool = False, 
+    replace_label: bool = True, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> Iterator[dict] | AsyncIterator[dict]:
+    """通过先加标签，然后用文件列表接口获取一组 id 的信息
+
+    .. note::
+        可以对一组 id 批量获得各种信息，但如果想要获得备注 "desc"，要求指定 ``batch_size <= 1150``，且 ``app`` 不能是 ""、"web"、"desktop"、"aps"
+
+        .. code:: python
+
+            ids = (...)
+            id_to_desc = {a["id"]: a["desc"] for a in iter_nodes_by_label(client, ids, replace_label=False, batch_size=1150, max_workers=None)}
+
+    .. tip::
+        如果发现有遗漏的，而且你确信它们是现存的，你只要另外再对这些遗漏的拉取一次即可
+
+    :param client: 115 客户端或 cookies
+    :param ids: 一组目录的 id 或 pickcode（如果包括文件，则会被忽略）
+    :param normalize_attr: 把数据进行转换处理，使之便于阅读
+    :param batch_size: 批次大小，分批次，每次提交的 id 数
+    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
+    :param sleep_interval: 拉取文件列表时，发现文件数不对时，睡眠一定时间后重试
+    :param no_deletion: 确定所有 id 都是有效的，不会有已被删除的
+    :param replace_label: 是否替换所有标签，如果为 True，速度会快得多，但会清空所有标签
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 迭代器，产生详细的信息
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    if batch_size <= 0:
+        batch_size = 5_000
+    elif batch_size > 10_000:
+        batch_size = 10_000
+    if max_workers is None or max_workers < 0:
+        if async_:
+            max_workers = 32
+        else:
+            max_workers = min(32, (process_cpu_count() or 1) + 4)
+    is_webapi = app in ("", "web", "desktop", "aps")
+    @as_gen_step
+    def get_response(batch, /):
+        label_name = b85encode(uuid4().bytes).decode("ascii")
+        while True:
+            if is_webapi:
+                resp = yield client.fs_label_add(
+                    label_name, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+            else:
+                resp = yield client.fs_label_add_app(
+                    label_name[:20], 
+                    app=app, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+            if resp.get("code") != 21001:
+                check_response(resp)
+                label_name = resp["data"][0]["name"]
+                break
+        label_id = int(resp["data"][0]["id"])
+        try:
+            if replace_label:
+                yield update_label(
+                    client, 
+                    batch, 
+                    label_id, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+            else:
+                yield batch_label(
+                    client, 
+                    batch, 
+                    {"action": "add", "file_label": label_id}, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+            count = -1
+            size = len(batch)
+            while True:
+                if label_name:
+                    if is_webapi:
+                        resp = yield client.fs_label_list(
+                            {
+                                "keyword": label_name, 
+                                "sort": "create_time", 
+                                "order": "desc", 
+                                "limit": 1, 
+                                "count_file": 1, 
+                            }, 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
+                    else:
+                        resp = yield client.fs_label_list_app(
+                            {
+                                "keyword": label_name, 
+                                "sort": "create_time", 
+                                "order": "desc", 
+                                "limit": 1, 
+                                "count_file": 1, 
+                            }, 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
+                    check_response(resp)
+                    count_ = resp["data"]["list"][0]["file_count"]
+                else:
+                    if is_webapi:
+                        resp = yield client.fs_search(
+                            {"file_label": label_id, "limit": 1}, 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
+                    else:
+                        resp = yield client.fs_search_app(
+                            {"file_label": label_id, "limit": 1}, 
+                            app=app, 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
+                    check_response(resp)
+                    count_ = resp["count"]
+                if count_ == size or not no_deletion and count_ == count:
+                    if is_webapi:
+                        if app:
+                            resp = yield client.fs_label_files(
+                                {"label_id": label_id, "limit": size}, 
+                                async_=async_, 
+                                **request_kwargs, 
+                            )
+                        else:
+                            resp = yield client.fs_search(
+                                {"file_label": label_id, "limit": size}, 
+                                async_=async_, 
+                                **request_kwargs, 
+                            )
+                    elif size <= 1150:
+                        resp = yield client.fs_search_app(
+                            {"file_label": label_id, "limit": size}, 
+                            app=app, 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
+                    else:
+                        # NOTE: 使用 search 接口，但还用 web 端接口，因为 app 端接口一次最多获取 1150 条
+                        resp = yield client.fs_search(
+                            {"file_label": label_id, "limit": size}, 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
+                    check_response(resp)
+                    if count_ == (count_ := resp["count"]):
+                        if count_ != size:
+                            warn(f"{label_id=!r} may be missing data or deleted items, expected {size!r}, got {count_!r}", category=P115Warning)
+                        break
+                count = count_
+                if sleep_interval > 0:
+                    if async_:
+                        yield async_sleep(sleep_interval)
+                    else:
+                        sleep(sleep_interval)
+            if normalize_attr is None:
+                return resp["data"]
+            return map(normalize_attr, resp["data"])
+        finally:
+            if is_webapi:
+                yield client.fs_label_del(
+                    label_id, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+            else:
+                yield client.fs_label_del_app(
+                    label_id, 
+                    app=app, 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+    return chain_from_iterable(conmap(
+        get_response, 
+        batched(map(_get_id, ids), batch_size), 
+        max_workers=max_workers, 
+        async_=async_, 
+    ))
+
+
+@overload
+def iter_nodes_by_file(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    max_workers: None | int = 0, 
+    app: str = "web", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> Iterator[dict]:
+    ...
+@overload
+def iter_nodes_by_file(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    max_workers: None | int = 0, 
+    app: str = "web", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> AsyncIterator[dict]:
+    ...
+def iter_nodes_by_file(
+    client: str | PathLike | P115Client, 
+    ids: Iterable[int | str | Mapping], 
+    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
+    max_workers: None | int = 0, 
+    app: str = "web", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> Iterator[dict] | AsyncIterator[dict]:
+    """获取一组 id 的信息
+
+    .. caution::
+        风控比较严重，请谨慎使用
+
+    :param client: 115 客户端或 cookies
+    :param ids: 一组文件或目录的 id
+    :param normalize_attr: 把数据进行转换处理，使之便于阅读
+    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 迭代器，产生详细的信息
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    if app in ("", "web", "desktop", "aps"):
+        fs_file: Callable = client.fs_file
+    else:
+        fs_file = client.fs_file_app
+    def project(resp: dict, /) -> None | dict:
+        if "已删除" in resp.get("message", ""):
+            return None
+        check_response(resp)
+        info = resp["data"]
+        if not isinstance(info, dict):
+            info = info[0]
+        if normalize_attr is not None:
+            info = normalize_attr(info)
+        return info
+    return do_filter(None, do_map(
+        project, 
+        conmap(
+            partial(fs_file, async_=async_, **request_kwargs), 
+            map(_get_id, ids), 
+            max_workers=max_workers, 
+            async_=async_, 
+        ), 
+    ))
+
+
+@overload
+def iter_nodes_by_supervision(
+    client: str | PathLike | P115Client, 
+    pickcodes: Iterable[str | int | Mapping], 
+    max_workers: None | int = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> Iterator[dict]:
+    ...
+@overload
+def iter_nodes_by_supervision(
+    client: str | PathLike | P115Client, 
+    pickcodes: Iterable[str | int | Mapping], 
+    max_workers: None | int = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> AsyncIterator[dict]:
+    ...
+def iter_nodes_by_supervision(
+    client: str | PathLike | P115Client, 
+    pickcodes: Iterable[str | int | Mapping], 
+    max_workers: None | int = 0, 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> Iterator[dict] | AsyncIterator[dict]:
+    """获取一组 id 的信息
+
+    :param client: 115 客户端或 cookies
+    :param pickcodes: 一组文件或目录的 pickcode 或 id
+    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 迭代器，产生详细的信息
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    if app in ("", "web", "desktop", "aps"):
+        fs_supervision: Callable = client.fs_supervision
+    elif app == "document":
+        fs_supervision = client.fs_document
+    else:
+        fs_supervision = client.fs_supervision_app
+        request_kwargs["app"] = app
+    def project(resp: dict, /) -> None | dict:
+        if app == "document":
+            if (data := resp.get("data")) and data.get("file_name"):
+                resp["state"] = True
+        elif not resp["data"]["file_name"] if resp["state"] else resp.get("msg") == "必传参数少了":
+            return None
+        check_response(resp)
+        return resp["data"]
+    return do_filter(None, do_map(
+        project, 
+        conmap(
+            partial(fs_supervision, async_=async_, **request_kwargs), 
+            (_get_pickcode(client, p) for p in pickcodes), 
+            max_workers=max_workers, 
+            async_=async_, 
+        )))
 
 
 @overload
@@ -481,148 +1462,6 @@ def iter_nodes_by_info(
             max_workers=max_workers, 
             async_=async_, 
         )
-    ))
-
-
-# TODO: client.fs_document 也可以用来获取文件信息，单独做一个接口
-@overload
-def iter_nodes_by_supervision(
-    client: str | PathLike | P115Client, 
-    pickcodes: Iterable[str | int | Mapping], 
-    max_workers: None | int = 0, 
-    app: str = "android", 
-    *, 
-    async_: Literal[False] = False, 
-    **request_kwargs, 
-) -> Iterator[dict]:
-    ...
-@overload
-def iter_nodes_by_supervision(
-    client: str | PathLike | P115Client, 
-    pickcodes: Iterable[str | int | Mapping], 
-    max_workers: None | int = 0, 
-    app: str = "android", 
-    *, 
-    async_: Literal[True], 
-    **request_kwargs, 
-) -> AsyncIterator[dict]:
-    ...
-def iter_nodes_by_supervision(
-    client: str | PathLike | P115Client, 
-    pickcodes: Iterable[str | int | Mapping], 
-    max_workers: None | int = 0, 
-    app: str = "android", 
-    *, 
-    async_: Literal[False, True] = False, 
-    **request_kwargs, 
-) -> Iterator[dict] | AsyncIterator[dict]:
-    """获取一组 id 的信息
-
-    :param client: 115 客户端或 cookies
-    :param pickcodes: 一组文件或目录的 pickcode 或 id
-    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
-    :param app: 使用指定 app（设备）的接口
-    :param async_: 是否异步
-    :param request_kwargs: 其它请求参数
-
-    :return: 迭代器，产生详细的信息
-    """
-    if isinstance(client, (str, PathLike)):
-        client = P115Client(client)
-    if app in ("", "web", "desktop", "chrome", "aps"):
-        fs_supervision: Callable = client.fs_supervision
-    else:
-        fs_supervision = client.fs_supervision_app
-        request_kwargs["app"] = app
-    def project(resp: dict, /) -> None | dict:
-        if not resp["data"]["file_name"] if resp["state"] else resp.get("msg") == "必传参数少了":
-            return None
-        check_response(resp)
-        return resp["data"]
-    return do_filter(None, do_map(
-        project, 
-        conmap(
-            partial(fs_supervision, async_=async_, **request_kwargs), 
-            (_get_pickcode(client, p) for p in pickcodes), 
-            max_workers=max_workers, 
-            async_=async_, 
-        )))
-
-
-@overload
-def iter_nodes_by_supervision_list(
-    client: str | PathLike | P115Client, 
-    pickcodes: Iterable[str | Mapping], 
-    batch_size: int = 50_000, 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
-    max_workers: None | int = 0, 
-    app: str = "web", 
-    *, 
-    async_: Literal[False] = False, 
-    **request_kwargs, 
-) -> Iterator[dict]:
-    ...
-@overload
-def iter_nodes_by_supervision_list(
-    client: str | PathLike | P115Client, 
-    pickcodes: Iterable[str | Mapping], 
-    batch_size: int = 50_000, 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
-    max_workers: None | int = 0, 
-    app: str = "web", 
-    *, 
-    async_: Literal[True], 
-    **request_kwargs, 
-) -> AsyncIterator[dict]:
-    ...
-def iter_nodes_by_supervision_list(
-    client: str | PathLike | P115Client, 
-    pickcodes: Iterable[str | Mapping], 
-    batch_size: int = 50_000, 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
-    max_workers: None | int = 0, 
-    app: str = "web", 
-    *, 
-    async_: Literal[False, True] = False, 
-    **request_kwargs, 
-) -> Iterator[dict] | AsyncIterator[dict]:
-    """获取一组 pickcode 的信息
-
-    :param client: 115 客户端或 cookies
-    :param pickcodes: 一组文件或目录的 pickcode
-    :param batch_size: 批次大小，分批次，每次提交的 pickcode 数
-    :param normalize_attr: 把数据进行转换处理，使之便于阅读
-    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
-    :param app: 使用指定 app（设备）的接口
-    :param async_: 是否异步
-    :param request_kwargs: 其它请求参数
-
-    :return: 迭代器，产生详细的信息
-    """
-    if isinstance(client, (str, PathLike)):
-        client = P115Client(client)
-    if app in ("", "web", "desktop", "chrome", "aps"):
-        fs_supervision_list: Callable = client.fs_supervision_list
-    else:
-        fs_supervision_list = client.fs_supervision_list_app
-        request_kwargs["app"] = app
-    @as_gen_step
-    def get_nodes(pickcodes: dict, /):
-        resp = yield fs_supervision_list(
-            (_get_pickcode(client, p) for p in pickcodes), 
-            async_=async_, 
-            **request_kwargs, 
-        )
-        check_response(resp)
-        it: Iterator[dict] = filterfalse(itemgetter("check_code"), resp["data"])
-        if normalize_attr is not None:
-            it = map(normalize_attr, resp["data"].values())
-        return it
-    return chain_from_iterable(conmap(
-        get_nodes, 
-        chunked(pickcodes, batch_size), 
-        max_workers=max_workers, 
-        async_=async_, # type: ignore 
     ))
 
 
@@ -879,240 +1718,6 @@ def iter_nodes_by_browse_event(
     return run_gen_step_iter(gen_step, async_)
 
 
-@overload
-def iter_nodes_by_label(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
-    batch_size: int = 5_000, 
-    max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
-    *, 
-    async_: Literal[False] = False, 
-    **request_kwargs, 
-) -> Iterator[dict]:
-    ...
-@overload
-def iter_nodes_by_label(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
-    batch_size: int = 5_000, 
-    max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
-    *, 
-    async_: Literal[True], 
-    **request_kwargs, 
-) -> AsyncIterator[dict]:
-    ...
-def iter_nodes_by_label(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    normalize_attr: None | Callable[[dict], dict] = normalize_attr, 
-    batch_size: int = 5_000, 
-    max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
-    *, 
-    async_: Literal[False, True] = False, 
-    **request_kwargs, 
-) -> Iterator[dict] | AsyncIterator[dict]:
-    """通过先加标签，然后用文件列表接口获取一组 id 的信息
-
-    .. note::
-        可以对一组 id 批量获得各种信息，但如果想要获得备注 "desc"，要求指定 ``batch_size <= 1150``，且 ``app`` 不能是 ""、"web"、"desktop"、"aps"
-
-        .. code:: python
-
-            ids = (...)
-            id_to_desc = {a["id"]: a["desc"] for a in iter_nodes_by_label(client, ids, replace_label=False, batch_size=1150, max_workers=None)}
-
-    .. tip::
-        如果发现有遗漏的，而且你确信它们是现存的，你只要另外再对这些遗漏的拉取一次即可
-
-    :param client: 115 客户端或 cookies
-    :param ids: 一组目录的 id 或 pickcode（如果包括文件，则会被忽略）
-    :param normalize_attr: 把数据进行转换处理，使之便于阅读
-    :param batch_size: 批次大小，分批次，每次提交的 id 数
-    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
-    :param sleep_interval: 拉取文件列表时，发现文件数不对时，睡眠一定时间后重试
-    :param no_deletion: 确定所有 id 都是有效的，不会有已被删除的
-    :param replace_label: 是否替换所有标签，如果为 True，速度会快得多，但会清空所有标签
-    :param app: 使用指定 app（设备）的接口
-    :param async_: 是否异步
-    :param request_kwargs: 其它请求参数
-
-    :return: 迭代器，产生详细的信息
-    """
-    if isinstance(client, (str, PathLike)):
-        client = P115Client(client)
-    if batch_size <= 0:
-        batch_size = 5_000
-    elif batch_size > 10_000:
-        batch_size = 10_000
-    if max_workers is None or max_workers < 0:
-        if async_:
-            max_workers = 32
-        else:
-            from os import process_cpu_count
-            max_workers = min(32, (process_cpu_count() or 1) + 4)
-    is_webapi = app in ("", "web", "desktop", "aps")
-    @as_gen_step
-    def get_response(batch, /):
-        label_name = b85encode(uuid4().bytes).decode("ascii")
-        while True:
-            if is_webapi:
-                resp = yield client.fs_label_add(
-                    label_name, 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
-            else:
-                resp = yield client.fs_label_add_app(
-                    label_name[:20], 
-                    app=app, 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
-            if resp.get("code") != 21001:
-                check_response(resp)
-                label_name = resp["data"][0]["name"]
-                break
-        label_id = int(resp["data"][0]["id"])
-        try:
-            if replace_label:
-                yield update_label(
-                    client, 
-                    batch, 
-                    label_id, 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
-            else:
-                yield batch_label(
-                    client, 
-                    batch, 
-                    {"action": "add", "file_label": label_id}, 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
-            count = -1
-            size = len(batch)
-            while True:
-                if label_name:
-                    if is_webapi:
-                        resp = yield client.fs_label_list(
-                            {
-                                "keyword": label_name, 
-                                "sort": "create_time", 
-                                "order": "desc", 
-                                "limit": 1, 
-                                "count_file": 1, 
-                            }, 
-                            async_=async_, 
-                            **request_kwargs, 
-                        )
-                    else:
-                        resp = yield client.fs_label_list_app(
-                            {
-                                "keyword": label_name, 
-                                "sort": "create_time", 
-                                "order": "desc", 
-                                "limit": 1, 
-                                "count_file": 1, 
-                            }, 
-                            async_=async_, 
-                            **request_kwargs, 
-                        )
-                    check_response(resp)
-                    count_ = resp["data"]["list"][0]["file_count"]
-                else:
-                    if is_webapi:
-                        resp = yield client.fs_search(
-                            {"file_label": label_id, "limit": 1}, 
-                            async_=async_, 
-                            **request_kwargs, 
-                        )
-                    else:
-                        resp = yield client.fs_search_app(
-                            {"file_label": label_id, "limit": 1}, 
-                            app=app, 
-                            async_=async_, 
-                            **request_kwargs, 
-                        )
-                    check_response(resp)
-                    count_ = resp["count"]
-                if count_ == size or not no_deletion and count_ == count:
-                    if is_webapi:
-                        if app:
-                            resp = yield client.fs_label_files(
-                                {"label_id": label_id, "limit": size}, 
-                                async_=async_, 
-                                **request_kwargs, 
-                            )
-                        else:
-                            resp = yield client.fs_search(
-                                {"file_label": label_id, "limit": size}, 
-                                async_=async_, 
-                                **request_kwargs, 
-                            )
-                    elif size <= 1150:
-                        resp = yield client.fs_search_app(
-                            {"file_label": label_id, "limit": size}, 
-                            app=app, 
-                            async_=async_, 
-                            **request_kwargs, 
-                        )
-                    else:
-                        # NOTE: 使用 search 接口，但还用 web 端接口，因为 app 端接口一次最多获取 1150 条
-                        resp = yield client.fs_search(
-                            {"file_label": label_id, "limit": size}, 
-                            async_=async_, 
-                            **request_kwargs, 
-                        )
-                    check_response(resp)
-                    if count_ == (count_ := resp["count"]):
-                        if count_ != size:
-                            warn(f"{label_id=!r} may be missing data or deleted items, expected {size!r}, got {count_!r}", category=P115Warning)
-                        break
-                count = count_
-                if sleep_interval > 0:
-                    if async_:
-                        yield async_sleep(sleep_interval)
-                    else:
-                        sleep(sleep_interval)
-            if normalize_attr is None:
-                return resp["data"]
-            return map(normalize_attr, resp["data"])
-        finally:
-            if is_webapi:
-                yield client.fs_label_del(
-                    label_id, 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
-            else:
-                yield client.fs_label_del_app(
-                    label_id, 
-                    app=app, 
-                    async_=async_, 
-                    **request_kwargs, 
-                )
-    return chain_from_iterable(conmap(
-        get_response, 
-        batched(map(_get_id, ids), batch_size), 
-        max_workers=max_workers, 
-        async_=async_, 
-    ))
-
 
 # TODO: 支持分批处理，首先去除所有的星标，然后按批进行打星标和获取文件信息，获取完成后清空星标，如此可以控制规模，加快拉取速度
 # TODO: client.fs_files 支持按星标时间排序，似乎很实用，但打星标比打标签慢，而且删掉星标也很慢
@@ -1242,242 +1847,95 @@ def iter_nodes_by_star(
 
 
 @overload
-def iter_nodes_and_ancestors(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    skim: bool = True, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
-    batch_size: int = 0, 
+def iter_nodes_by_downurl(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcodes: Iterable[int | str | Mapping], 
+    batch_size: int = 1_000, 
     max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
+    app: str = "web", 
     *, 
     async_: Literal[False] = False, 
     **request_kwargs, 
 ) -> Iterator[dict]:
     ...
 @overload
-def iter_nodes_and_ancestors(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    skim: bool = True, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
-    batch_size: int = 0, 
+def iter_nodes_by_downurl(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcodes: Iterable[int | str | Mapping] | AsyncIterable[int | str | Mapping], 
+    batch_size: int = 1_000, 
     max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
+    app: str = "web", 
     *, 
     async_: Literal[True], 
     **request_kwargs, 
 ) -> AsyncIterator[dict]:
     ...
-def iter_nodes_and_ancestors(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    skim: bool = True, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
-    batch_size: int = 0, 
+def iter_nodes_by_downurl(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcodes: Iterable[int | str | Mapping] | AsyncIterable[int | str | Mapping], 
+    batch_size: int = 1_000, 
     max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
+    app: str = "web", 
     *, 
     async_: Literal[False, True] = False, 
     **request_kwargs, 
 ) -> Iterator[dict] | AsyncIterator[dict]:
-    """通过先加标签，然后用文件列表接口获取一组 id 的信息
+    """获取一组节点的简略信息
+
+    .. tip::
+        最好全是目录，不要有文件，不然会尝试获取下载链接（每多一个约多耗时 50ms），导致耗时过长。
+        一般不建议使用这个接口，除非有特别的实验或研究需要。
+
+    .. attention::
+        此接口响应较慢，且若其中有已经被删除或者不存在，会被忽略
 
     :param client: 115 客户端或 cookies
-    :param ids: 一组目录的 id 或 pickcode（如果包括文件，则会被忽略）
-    :param skim: 是否只获取简略信息
-    :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典，如果为 ...，则忽略
+    :param pickcodes: 一组文件或目录的 id 或 pickcode
     :param batch_size: 批次大小，分批次，每次提交的 id 数
     :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
-    :param sleep_interval: （``skim=False``时）拉取文件列表时，发现文件数不对时，睡眠一定时间后重试
-    :param no_deletion: （``skim=False``时）确定所有 id 都是有效的，不会有已被删除的
-    :param replace_label: （``skim=False``时）是否替换所有标签，如果为 True，速度会快得多，但会清空所有标签
-    :param app: （``skim=False``时）使用指定 app（设备）的接口
+    :param app: 使用指定 app（设备）的接口
     :param async_: 是否异步
     :param request_kwargs: 其它请求参数
 
-    :return: 迭代器，产生详细的信息
+    :return: 迭代器，获取节点的简略信息
     """
     if isinstance(client, (str, PathLike)):
         client = P115Client(client)
-    if id_to_dirnode is None:
-        id_to_dirnode = ID_TO_DIRNODE_CACHE[client.user_id]
-    elif id_to_dirnode is ...:
-        id_to_dirnode = {}
-    payload: dict = {}
-    if batch_size > 0:
-        payload["batch_size"] = batch_size
-    if skim:
-        call_iter: Callable = iter_nodes_by_file_skim
-        payload["ensure_parent_id"] = True
+    if not isinstance(client, P115Client) or app == "open":
+        download_info: Callable = client.download_url_info_open
     else:
-        call_iter = iter_nodes_by_label
-        payload["sleep_interval"] = sleep_interval
-        payload["no_deletion"] = no_deletion
-        payload["replace_label"] = replace_label
+        download_info = client.download_url_app
+        if app not in ("", "chrome", "web", "desktop", "aps"):
+            app = "os_windows"
         request_kwargs["app"] = app
-    def gen_step():
-        fids = set(map(_get_id, ids))
-        add_fid = fids.add
-        while fids:
-            with with_iter_next(call_iter(
-                client, 
-                tuple(fids), 
-                **payload, 
-                max_workers=max_workers, 
-                async_=async_, 
-                **request_kwargs, 
-            )) as get_next:
-                fids.clear()
-                while True:
-                    attr = yield get_next()
-                    fid, pid = attr["id"], attr["parent_id"]
-                    if attr["is_dir"] and fid not in id_to_dirnode:
-                        id_to_dirnode[fid] = (attr["name"], pid)
-                    if pid and pid not in id_to_dirnode:
-                        add_fid(pid)
-                    yield Yield(attr)
-    return run_gen_step_iter(gen_step, async_)
-
-
-@overload
-def iter_nodes_with_path(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    skim: bool = True, 
-    with_ancestors: bool = False, 
-    with_path: bool = True, 
-    path_already: bool = False, 
-    escape: None | bool | Callable[[str], str] = True, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
-    batch_size: int = 0, 
-    max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
-    *, 
-    async_: Literal[False] = False, 
-    **request_kwargs, 
-) -> Iterator[dict]:
-    ...
-@overload
-def iter_nodes_with_path(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    skim: bool = True, 
-    with_ancestors: bool = False, 
-    with_path: bool = True, 
-    path_already: bool = False, 
-    escape: None | bool | Callable[[str], str] = True, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
-    batch_size: int = 0, 
-    max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
-    *, 
-    async_: Literal[True], 
-    **request_kwargs, 
-) -> AsyncIterator[dict]:
-    ...
-def iter_nodes_with_path(
-    client: str | PathLike | P115Client, 
-    ids: Iterable[int | str | Mapping], 
-    skim: bool = True, 
-    with_ancestors: bool = False, 
-    with_path: bool = True, 
-    path_already: bool = False, 
-    escape: None | bool | Callable[[str], str] = True, 
-    id_to_dirnode: None | EllipsisType | MutableMapping[int, tuple[str, int]] = None, 
-    batch_size: int = 0, 
-    max_workers: None | int = 0, 
-    sleep_interval: float = 1, 
-    no_deletion: bool = False, 
-    replace_label: bool = True, 
-    app: str = "android", 
-    *, 
-    async_: Literal[False, True] = False, 
-    **request_kwargs, 
-) -> Iterator[dict] | AsyncIterator[dict]:
-    """通过先加标签，然后用文件列表接口获取一组 id 的信息
-
-    :param client: 115 客户端或 cookies
-    :param ids: 一组目录的 id 或 pickcode（如果包括文件，则会被忽略）
-    :param skim: 是否只获取简略信息
-    :param with_ancestors: 文件信息中是否要包含 "ancestors"
-    :param with_path: 文件信息中是否要包含 "path"
-    :param escape: 对文件名进行转义
-
-        - 如果为 None，则不处理；否则，这个函数用来对文件名中某些符号进行转义，例如 "/" 等
-        - 如果为 True，则使用 `posixpatht.escape`，会对文件名中 "/"，或单独出现的 "." 和 ".." 用 "\\" 进行转义
-        - 如果为 False，则使用 `posix_escape_name` 函数对名字进行转义，会把文件名中的 "/" 转换为 "|"
-        - 如果为 Callable，则用你所提供的调用，以获取转义后的名字
-
-    :param path_already: 如果为 True，则说明 ``id_to_dirnode`` 中已经具备构建路径所需要的目录节点，所以不会再去拉取目录节点的信息
-    :param id_to_dirnode: 字典，保存 id 到对应文件的 ``(name, parent_id)`` 元组的字典，如果为 ...，则忽略
-    :param batch_size: 批次大小，分批次，每次提交的 id 数
-    :param max_workers: 最大并发数，如果为 None 或 < 0 则自动确定，如果为 0 则单工作者惰性执行
-    :param sleep_interval: （``skim=False``时）拉取文件列表时，发现文件数不对时，睡眠一定时间后重试
-    :param no_deletion: （``skim=False``时）确定所有 id 都是有效的，不会有已被删除的
-    :param replace_label: （``skim=False``时）是否替换所有标签，如果为 True，速度会快得多，但会清空所有标签
-    :param app: （``skim=False``时）使用指定 app（设备）的接口
-    :param async_: 是否异步
-    :param request_kwargs: 其它请求参数
-
-    :return: 迭代器，产生详细的信息
-    """
-    from .iterdir import ensure_path
-    if isinstance(client, (str, PathLike)):
-        client = P115Client(client)
-    payload: dict = {}
-    if batch_size > 0:
-        payload["batch_size"] = batch_size
-    if skim:
-        call_iter: Callable = iter_nodes_by_file_skim
-        payload["ensure_parent_id"] = True
-    else:
-        call_iter = iter_nodes_by_label
-        payload["sleep_interval"] = sleep_interval
-        payload["no_deletion"] = no_deletion
-        payload["replace_label"] = replace_label
-        request_kwargs["app"] = app
-    it = call_iter(
-        client, 
-        ids, 
-        max_workers=max_workers, 
-        **payload, 
-        app=app, 
-        async_=async_, # type: ignore
-        **request_kwargs, 
-    )
-    if with_path or with_ancestors:
-        it = ensure_path(
-            client, 
-            it, 
-            cid=None, 
-            with_ancestors=with_ancestors, 
-            with_path=with_path, 
-            path_already=path_already, 
-            escape=escape, 
-            id_to_dirnode=id_to_dirnode, 
-            async_=async_, # type: ignore
+    to_pickcode = client.to_pickcode
+    @as_gen_step
+    def get_nodes(pickcodes, /):
+        resp = yield download_info(
+            ",".join(map(to_pickcode, pickcodes)), 
+            async_=async_, 
             **request_kwargs, 
         )
-    return it
+        if resp.get("errno") in (50003, 50015):
+            return []
+        if not resp["state"] and resp.get("code"):
+            check_response(resp)
+        for id, node in resp["data"].items():
+            node["id"] = int(id)
+            node["name"] = node.pop("file_name")
+            node["size"] = int(node.pop("file_size"))
+            node["pickcode"] = node["pick_code"]
+        return list(resp["data"].values())
+    return chain_from_iterable(
+        conmap(
+            get_nodes, 
+            chunked(pickcodes, batch_size), 
+            max_workers=max_workers, 
+            async_=async_, 
+        ), 
+    )
 
-# TODO: 允许指定终点 offset，在此 offset 之后的数据不会被罗列
-# TODO: 还可以把某些一个目录设为共享，就能用罗列恭喜目录等接口来获取文件信息
+# TODO: 还可以把某些一个目录设为共享，就能用罗列共享目录的接口来获取文件信息
 # TODO: 还可以分享一些文件，然后直接罗列分享链接里面的文件列表，获取信息，但因此得不到父目录 id
 # TODO: 把文件列表添加到我听、我看、听单、相册等，然后从中拉取文件信息列表，可能因此也得不到父目录 id
 # TODO: 基于合集的拉取：更一般的来讲，把一堆 id 添加到某个合集，从此合集中获取信息，最后删除此合集

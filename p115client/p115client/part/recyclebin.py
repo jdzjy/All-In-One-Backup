@@ -10,6 +10,7 @@ from typing import overload, Any, Literal
 from iterutils import collect, run_gen_step, run_gen_step_iter, YieldFrom
 
 from ..client import check_response, P115Client
+from ..tool import iterdir
 
 
 List = list
@@ -311,7 +312,6 @@ class P115Recyclebin:
         if page_size <= 0:
             page_size = 1150
         def gen_step():
-            from ..tool import iterdir
             yield YieldFrom(iterdir(
                 self.client, 
                 start=start, 
@@ -375,6 +375,87 @@ class P115Recyclebin:
             if resp["offset"] != start:
                 return []
             return resp["data"]
+        return run_gen_step(gen_step, async_)
+
+    @overload
+    def list_with_attr(
+        self, 
+        /, 
+        *, 
+        async_: Literal[False] = False, 
+        **request_kwargs, 
+    ) -> List[dict]:
+        ...
+    @overload
+    def list_with_attr(
+        self, 
+        /, 
+        *, 
+        async_: Literal[True], 
+        **request_kwargs, 
+    ) -> Coroutine[Any, Any, List[dict]]:
+        ...
+    def list_with_attr(
+        self, 
+        /, 
+        *, 
+        async_: Literal[False, True] = False, 
+        **request_kwargs, 
+    ) -> List[dict] | Coroutine[Any, Any, List[dict]]:
+        """获取回收站的文件信息列表，包含字段 "attr"，是其在网盘中的信息
+        """
+        def gen_step():
+            rcflist = yield self.list(async_=async_, **request_kwargs)
+            if rcflist:
+                flist = yield collect(iterdir(
+                    self.client, 
+                    order="user_utime", 
+                    asc=0, 
+                    payload={"aid": 7}, 
+                    async_=async_, 
+                    **request_kwargs, 
+                ))
+                d_dir: dict = {}
+                d_file: dict = {}
+                for attr in flist:
+                    name = attr["name"]
+                    if attr["is_dir"]:
+                        d = d_dir
+                        key = name
+                    else:
+                        d = d_file
+                        key = name, attr["size"]
+                    if key in d:
+                        d[key].append(attr)
+                    else:
+                        d[key] = [attr]
+                for info in rcflist:
+                    name = info["file_name"]
+                    is_dir = info["type"] == "2"
+                    if is_dir:
+                        d = d_dir
+                        key = name
+                    else:
+                        d = d_file
+                        key = name, int(info["file_size"])
+                    ls = d[key]
+                    if len(ls) > 1:
+                        info2: dict = yield self.get(
+                            info["id"], 
+                            async_=async_, 
+                            **request_kwargs, 
+                        )
+                        info.update(info)
+                        comp = int(info2["ptime"]), int(info2["utime"])
+                        for attr in ls:
+                            if (attr["ctime"], attr["mtime"]) == comp:
+                                info["attr"] = attr
+                                ls.remove(attr)
+                                break
+                    else:
+                        info["attr"] = ls[0]
+                        d.pop(key)
+            return rcflist
         return run_gen_step(gen_step, async_)
 
     @overload

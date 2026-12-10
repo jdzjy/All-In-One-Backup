@@ -760,6 +760,14 @@ def get_attr(
                         async_=async_, 
                         **request_kwargs, 
                     )
+                elif app == "document":
+                    resp = yield client.fs_document(
+                        client.to_pickcode(id), 
+                        async_=async_, 
+                        **request_kwargs, 
+                    )
+                    if (data := resp.get("data")) and data.get("file_name"):
+                        resp["state"] = True
                 else:
                     resp = yield client.fs_supervision_app(
                         client.to_pickcode(id), 
@@ -1013,7 +1021,7 @@ def get_ancestors(
         return None
     if app not in ("open", "aps") and isinstance(client, P115Client):
         def get_ancestors_by_info(id: int, /):
-            if app in ("", "web", "desktop", "chrome"):
+            if app in ("", "web", "desktop", "aps"):
                 resp = yield client.fs_supervision(
                     client.to_pickcode(id), 
                     async_=async_, 
@@ -1021,6 +1029,14 @@ def get_ancestors(
                 )
                 if resp["state"] and not resp["data"]["file_name"]:
                     throw(errno.ENOENT, id)
+            elif app == "document":
+                resp = yield client.fs_document(
+                    client.to_pickcode(id), 
+                    async_=async_, 
+                    **request_kwargs, 
+                )
+                if (data := resp.get("data")) and data.get("file_name"):
+                    resp["state"] = True
             else:
                 resp = yield client.fs_supervision_app(
                     client.to_pickcode(id), 
@@ -1044,7 +1060,7 @@ def get_ancestors(
             ancestors = get_ancestors_for_cid(cid)
             if ancestors is not None:
                 return ancestors
-            if app in ("", "web", "desktop", "chrome"):
+            if app in ("", "web", "desktop", "aps"):
                 resp = yield client.fs_files_media(
                     {"cid": cid, "limit": 1, "type": 6, "nf": 1}, 
                     async_=async_, 
@@ -1894,7 +1910,7 @@ def get_parent_id(
         pickcode = _get_pickcode(client, id)
         if not pickcode:
             return 0
-        if app in ("", "web", "desktop", "chrome", "aps"):
+        if app in ("", "web", "desktop", "aps"):
             resp = yield client.fs_supervision(
                 pickcode, 
                 async_=async_, 
@@ -1902,6 +1918,14 @@ def get_parent_id(
             )
             if resp["state"] and not resp["data"]["file_name"]:
                 throw(errno.ENOENT, id)
+        elif app == "document":
+            resp = yield client.fs_document(
+                pickcode, 
+                async_=async_, 
+                **request_kwargs, 
+            )
+            if (data := resp.get("data")) and data.get("file_name"):
+                resp["state"] = True
         else:
             resp = yield client.fs_supervision_app(
                 pickcode, 
@@ -2795,7 +2819,7 @@ def get_file_count(
     cid = to_id(cid)
     def gen_step():
         if use_fs_files:
-            if not cid and app not in ("", "web", "desktop", "chrome", "open", "aps") and isinstance(client, P115Client):
+            if not cid and app not in ("", "web", "desktop", "aps", "open") and isinstance(client, P115Client):
                 # NOTE: 这样即使接口被风控，也不影响使用
                 resp = yield client.fs_files_app(None, async_=async_, **request_kwargs)
                 check_response(resp)
@@ -2811,7 +2835,7 @@ def get_file_count(
                 )
             return int(resp["count"])
         elif not cid:
-            resp = yield client.fs_space_summury(async_=async_, **request_kwargs)
+            resp = yield client.user_space_summury(async_=async_, **request_kwargs)
             check_response(resp)
             return sum(v["count"] for k, v in resp["type_summury"].items() if k.isupper())
         else:
@@ -2871,7 +2895,7 @@ def get_dir_count(
 
     :return: 目录内的目录总数（不包括文件）
     """
-    from .download import iter_download_nodes
+    from .iter_nodes import iter_download_nodes
     if async_:
         async def count():
             i = 0

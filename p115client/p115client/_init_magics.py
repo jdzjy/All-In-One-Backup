@@ -30,7 +30,7 @@ from .client import P115Client
 from .const import ACTUAL_TYPE_TO_SUFFIXES, AVAILABLE_APPS, SSOENT_TO_APP
 from .exception import P115OSError
 from .tool import (
-    get_id, get_attr, get_path, get_url, traverse_tree_dfs, traverse_tree_line, 
+    get_id, get_attr, get_info, get_path, get_url, traverse_tree_dfs, traverse_tree_line, 
     iter_files_skim, share_get_id, share_iterdir, share_iter_files, share_get_attr, 
     share_get_ancestors, share_get_path, share_traverse_tree_dfs, share_traverse_tree_line, 
 )
@@ -83,6 +83,7 @@ def attr(client: P115Client, argv: str | list[str]):
     parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-r", "--refresh", action="store_true", help="是否刷新")
+    parser.add_argument("-fi", "--full-info", action="store_true", help="获取完整信息，包括一些统计信息")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -107,9 +108,16 @@ def attr(client: P115Client, argv: str | list[str]):
                     attr = CACHE_SHARE_ID_TO_ATTR[key]
                 else:
                     attr = CACHE_SHARE_ID_TO_ATTR[key] = share_get_attr(client, **payload, id=id)
+                if args.full_info and "ancestors" not in attr:
+                    attr["ancestors"] = share_get_ancestors(client, **payload, id=id)
         else:
             id = get_id(client, value=value)
-            attr = client.fs.get_attr(id, refresh=args.refresh)
+            if not id:
+                attr = {"is_dir": False, "id": 0, "name": "", "parent_id": 0}
+            elif args.full_info:
+                attr = get_info(client, id)
+            else:
+                attr = client.fs.get_attr(id, refresh=args.refresh)
         print(json_dumps(attr), flush=True)
 
 
@@ -219,20 +227,21 @@ def listdir(client: P115Client, argv: str | list[str]):
         id = share_get_id(client, **payload, value=value, ensure_file=False)
         key = (share_code_value, id)
         if key in CACHE_SHARE_CID_TO_CHILDREN:
-            it = CACHE_SHARE_CID_TO_CHILDREN[key]
+            ls = CACHE_SHARE_CID_TO_CHILDREN[key]
         else:
-            it = CACHE_SHARE_CID_TO_CHILDREN[key] = list(share_iterdir(client, **payload, cid=id))
+            ls = CACHE_SHARE_CID_TO_CHILDREN[key] = list(share_iterdir(client, **payload, cid=id))
     else:
         id = get_id(client, value=value, ensure_file=False)
-        it = client.fs.readdir(id, refresh=args.refresh)
+        ls = client.fs.readdir(id, refresh=args.refresh)
     if args.show_full_info:
-        for a in it:
+        for a in ls:
             print(json_dumps(a), flush=True)
     else:
+        length = len(str(len(ls)))
         getval = itemgetter(("name", "path")[args.full_path])
-        for i, a in enumerate(it, 1):
+        for i, a in enumerate(ls, 1):
             name = getval(a)
-            print(f"[\x1b[1m{i}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
+            print(f"[\x1b[1m{str(i).rjust(length)}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
 
 
 def treedir(client: P115Client, argv: str | list[str]):
@@ -391,7 +400,7 @@ def url(client: P115Client, argv: str | list[str]):
     parser.add_argument("-c", "--cid", type=int, default=0, help="顶层目录 id")
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
-    parser.add_argument("-a", "--app", default="os_windows", help="使用指定 app（设备）的接口")
+    parser.add_argument("-a", "--app", default="", help="使用指定 app（设备）的接口")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -529,7 +538,7 @@ def m3u8(client: P115Client, argv: str | list[str]):
 def music(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="批量获取音乐播放链接")
     parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
-    parser.add_argument("-a", "--app", default="web", help="使用指定 app（设备）的接口")
+    parser.add_argument("-a", "--app", default="android", help="使用指定 app（设备）的接口")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
