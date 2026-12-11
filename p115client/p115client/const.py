@@ -8,7 +8,8 @@ __all__ = [
     "CLIENT_API_METHODS_MAP", "CLASS_TO_TYPE", "SUFFIX_TO_TYPE", "TYPE_TO_SUFFIXES", 
     "ACTUAL_TYPE_TO_SUFFIXES", "ID_TO_DIRNODE_CACHE", "WEPAPI_PREFIXES", 
     "AVAILABLE_WEBAPI_BASE_URLS", "AVAILABLE_PROAPI_BASE_URLS", 
-    "AVAILABLE_PASSPORTAPI_BASE_URLS", "AVAILABLE_CLOUDDOWNLOAD_BASE_URLS", "OPEN_APP_IDS", 
+    "AVAILABLE_PASSPORTAPI_BASE_URLS", "AVAILABLE_CLOUDDOWNLOAD_BASE_URLS", 
+    "OPEN_APP_IDS", "RESOLUTION_MAP", 
 ]
 __doc__ = "各种常量或列表"
 
@@ -1486,4 +1487,14 @@ OPEN_APP_IDS: Final[dict[int, str]] = {
     100198047: "115测试02", 
     100198051: "Moon VR Player", 
 }
+
+#: 分辨率和编号
+RESOLUTION_MAP: dict = {
+      1: "SD", # 标清，约为 480P
+      3: "HD", # 超清，约为 720P
+      4: "UD", # 1080P
+      5: "BD", # 4K
+    100: "YH", # 原画，尺寸和原始的相同
+}
+RESOLUTION_MAP.update([(v, k) for k, v in RESOLUTION_MAP.items()])
 

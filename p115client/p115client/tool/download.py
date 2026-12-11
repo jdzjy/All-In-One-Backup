@@ -3,8 +3,8 @@
 
 __all__ = [
     "get_url", "get_pic_url", "get_doc_url", "get_image_url", "get_music_url", 
-    "get_video_url", "get_sub_url", "iter_urls", "iter_urls_for_subtitles", 
-    "download_file", "get_remaining_open_count", 
+    "get_video_url", "get_m3u8_urls", "get_sub_url", "get_sub_urls", "iter_urls", 
+    "iter_urls_for_subtitles", "download_file", "get_remaining_open_count", 
 ]
 __doc__ = "这个模块提供了一些和下载有关的函数"
 
@@ -18,14 +18,12 @@ from functools import partial
 from inspect import isawaitable
 from itertools import cycle
 from operator import methodcaller
-from posixpath import basename
 from os import makedirs, PathLike
 from os.path import dirname, getsize
 from re import compile as re_compile
 from string import ascii_uppercase, hexdigits
 from types import EllipsisType
 from typing import cast, overload, Any, Final, Literal
-from urllib.parse import urlsplit, unquote
 from urllib.request import urlopen, Request
 from uuid import uuid4
 
@@ -43,6 +41,7 @@ from iterutils import (
 )
 
 from ..client import check_response, P115Client, P115OpenClient
+from ..const import RESOLUTION_MAP
 from ..exception import throw, P115AccessError
 from ..type import P115URL, TaskResultTuple
 from ..util import share_extract_payload, is_valid_sha1
@@ -607,6 +606,85 @@ def get_video_url(
 
 
 @overload
+def get_m3u8_urls(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "android", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> dict[int, str]:
+    ...
+@overload
+def get_m3u8_urls(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "android", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, dict[int, str]]:
+    ...
+def get_m3u8_urls(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    user_agent: str = "", 
+    app: str = "android", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> dict[int, str] | Coroutine[Any, Any, dict[int, str]]:
+    """获取视频的 m3u8 链接，仅允许视频
+
+    :param client: 115 客户端或 cookies
+    :param pickcode: 提取码或者 id
+    :param user_agent: 下载链接的请求头中的 User-Agent
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 字典，key 是分辨率代码，value 是链接，分辨率代码如下
+
+        - 1: SD 标清（约为 480p）
+        - 3: HD 超清（约为 720p）
+        - 4: UD 1080P（约为 1080p）
+        - 5: BD 4K
+        - 100: YH 原画（尺寸和原始的相同）
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    pickcode = _get_pickcode(client, pickcode)
+    def gen_step():
+        if not isinstance(client, P115Client) or app == "open":
+            fs_video: Callable = client.fs_video_open
+        elif app not in ("", "web", "desktop", "aps"):
+            fs_video = partial(client.fs_video_app, app=app)
+        else:
+            content = yield client.fs_video_m3u8(
+                pickcode, 
+                user_agent=user_agent, 
+                async_=async_, 
+                **request_kwargs, 
+            )
+            parts = content.decode("ascii").split("\r\n")
+            return {
+                RESOLUTION_MAP[res[-3:-1]]: url 
+                for res, url in zip(parts[1::2], parts[2::2])
+            }
+        resp = yield fs_video(pickcode, async_=async_, **request_kwargs)
+        if not resp["state"] and "转码中" in resp.get("error", ""):
+            return {}
+        check_response(resp)
+        return {
+            info["definition"]: info["url"] 
+            for info in resp["data"]["video_url"]
+        }
+    return run_gen_step(gen_step, async_)
+
+
+@overload
 def get_sub_url(
     client: str | PathLike | P115Client | P115OpenClient, 
     pickcode: str | int | Mapping, 
@@ -671,6 +749,64 @@ def get_sub_url(
             pickcode=info["pick_code"], 
             parent_name=info.get("parent_name", ""), 
         )
+    return run_gen_step(gen_step, async_)
+
+
+@overload
+def get_sub_urls(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    app: str = "web", 
+    *, 
+    async_: Literal[False] = False, 
+    **request_kwargs, 
+) -> dict:
+    ...
+@overload
+def get_sub_urls(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    app: str = "web", 
+    *, 
+    async_: Literal[True], 
+    **request_kwargs, 
+) -> Coroutine[Any, Any, dict]:
+    ...
+def get_sub_urls(
+    client: str | PathLike | P115Client | P115OpenClient, 
+    pickcode: str | int | Mapping, 
+    app: str = "web", 
+    *, 
+    async_: Literal[False, True] = False, 
+    **request_kwargs, 
+) -> dict | Coroutine[Any, Any, dict]:
+    """获取和文件同一个目录下的字幕链接
+
+    :param client: 115 客户端或 cookies
+    :param pickcode: 提取码或者 id
+    :param app: 使用指定 app（设备）的接口
+    :param async_: 是否异步
+    :param request_kwargs: 其它请求参数
+
+    :return: 链接
+    """
+    if isinstance(client, (str, PathLike)):
+        client = P115Client(client)
+    if not isinstance(client, P115Client) or app == "open":
+        fs_video_subtitle: Callable = client.fs_video_subtitle_open
+    elif app in ("", "web", "desktop", "aps"):
+        fs_video_subtitle = client.fs_video_subtitle
+    else:
+        fs_video_subtitle = client.fs_video_subtitle_app
+        request_kwargs["app"] = app
+    def gen_step():
+        resp = yield fs_video_subtitle(
+            _get_pickcode(client, pickcode), 
+            async_=async_, 
+            **request_kwargs, 
+        )
+        check_response(resp)
+        return resp["data"]
     return run_gen_step(gen_step, async_)
 
 
@@ -1178,3 +1314,4 @@ def get_remaining_open_count(
             return len(cache)
     return run_gen_step(gen_step, async_)
 
+# TODO: 实现一个 get_media_url 函数，根据文件名，自动分发具体到函数以获取 url，如果都不行，就退化到 client.download_url

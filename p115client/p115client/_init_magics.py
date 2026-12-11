@@ -10,6 +10,7 @@ __all__ = [
 from argparse import ArgumentParser, RawTextHelpFormatter
 from collections.abc import Callable, Iterator, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime, timedelta
 from functools import partial
 from itertools import islice
@@ -33,6 +34,7 @@ from .tool import (
     get_id, get_attr, get_info, get_path, get_url, traverse_tree_dfs, traverse_tree_line, 
     iter_files_skim, share_get_id, share_iterdir, share_iter_files, share_get_attr, 
     share_get_ancestors, share_get_path, share_traverse_tree_dfs, share_traverse_tree_line, 
+    get_m3u8_urls, 
 )
 from .util import is_valid_id, is_valid_pickcode, share_extract_payload, _colored_name
 
@@ -71,7 +73,7 @@ else:
         pass
     else:
         def clipboard_get() -> str:
-            return paste()
+            return paste() or ""
 
 
 CACHE_SHARE_ID_TO_ATTR: dict[tuple[str, int], dict] = {}
@@ -84,6 +86,7 @@ def attr(client: P115Client, argv: str | list[str]):
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-r", "--refresh", action="store_true", help="是否刷新")
     parser.add_argument("-fi", "--full-info", action="store_true", help="获取完整信息，包括一些统计信息")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -96,8 +99,10 @@ def attr(client: P115Client, argv: str | list[str]):
         payload = share_extract_payload(share_code)
         share_code_value = payload["share_code"]
     if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
-    for value in values:
+        values = list(filter_pos_int(clipboard_get().split()))
+    show_number = args.show_number
+    length = len(values)
+    for i, value in enumerate(values, 1):
         if share_code:
             id = share_get_id(client, **payload, value=value)
             if not id:
@@ -118,7 +123,10 @@ def attr(client: P115Client, argv: str | list[str]):
                 attr = get_info(client, id)
             else:
                 attr = client.fs.get_attr(id, refresh=args.refresh)
-        print(json_dumps(attr), flush=True)
+        if show_number:
+            print(f"[\x1b[1m{str(i).rjust(length)}\x1b[0m]", json_dumps(attr), flush=True)
+        else:
+            print(json_dumps(attr), flush=True)
 
 
 def ancestors(client: P115Client, argv: str | list[str]):
@@ -126,6 +134,7 @@ def ancestors(client: P115Client, argv: str | list[str]):
     parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-r", "--refresh", action="store_true", help="是否刷新")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -138,8 +147,10 @@ def ancestors(client: P115Client, argv: str | list[str]):
         payload = share_extract_payload(share_code)
         share_code_value = payload["share_code"]
     if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
-    for value in values:
+        values = list(filter_pos_int(clipboard_get().split()))
+    show_number = args.show_number
+    length = len(values)
+    for i, value in enumerate(values, 1):
         if share_code:
             id = share_get_id(client, **payload, value=value)
             if not id:
@@ -159,7 +170,11 @@ def ancestors(client: P115Client, argv: str | list[str]):
             elif is_valid_pickcode(value):
                 value = client.to_id(value)
             ancestors = client.fs.get_ancestors(value, refresh=args.refresh)
-        print(json_dumps(ancestors), flush=True)
+
+        if show_number:
+            print(f"[\x1b[1m{str(i).rjust(length)}\x1b[0m]", json_dumps(ancestors), flush=True)
+        else:
+            print(json_dumps(ancestors), flush=True)
 
 
 def path(client: P115Client, argv: str | list[str]):
@@ -167,6 +182,7 @@ def path(client: P115Client, argv: str | list[str]):
     parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-r", "--refresh", action="store_true", help="是否刷新")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -179,8 +195,10 @@ def path(client: P115Client, argv: str | list[str]):
         payload = share_extract_payload(share_code)
         share_code_value = payload["share_code"]
     if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
-    for value in values:
+        values = list(filter_pos_int(clipboard_get().split()))
+    show_number = args.show_number
+    length = len(values)
+    for i, value in enumerate(values, 1):
         if share_code:
             id = share_get_id(client, **payload, value=value)
             if not id:
@@ -200,7 +218,10 @@ def path(client: P115Client, argv: str | list[str]):
             elif is_valid_pickcode(value):
                 value = client.to_id(value)
             path = client.fs.get_path(value, refresh=args.refresh)
-        print(path, flush=True)
+        if show_number:
+            print(f"[\x1b[1m{str(i).rjust(length)}\x1b[0m]", path, flush=True)
+        else:
+            print(path, flush=True)
 
 
 def listdir(client: P115Client, argv: str | list[str]):
@@ -210,6 +231,7 @@ def listdir(client: P115Client, argv: str | list[str]):
     parser.add_argument("-r", "--refresh", action="store_true", help="是否刷新")
     parser.add_argument("-f", "--full-path", action="store_true", help="显示完整路径")
     parser.add_argument("-fi", "--show-full-info", action="store_true", help="输出完整信息字典")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -223,6 +245,7 @@ def listdir(client: P115Client, argv: str | list[str]):
         share_code_value = payload["share_code"]
     if (value := args.value) is None:
         value = next(filter_pos_int(clipboard_get().split()), "")
+    show_number = args.show_number
     if share_code:
         id = share_get_id(client, **payload, value=value, ensure_file=False)
         key = (share_code_value, id)
@@ -233,15 +256,21 @@ def listdir(client: P115Client, argv: str | list[str]):
     else:
         id = get_id(client, value=value, ensure_file=False)
         ls = client.fs.readdir(id, refresh=args.refresh)
+    length = len(str(len(ls)))
     if args.show_full_info:
-        for a in ls:
-            print(json_dumps(a), flush=True)
+        for i, a in enumerate(ls, 1):
+            if show_number:
+                print(f"[\x1b[1m{str(i).rjust(length)}\x1b[0m]", json_dumps(a), flush=True)
+            else:
+                print(json_dumps(a), flush=True)
     else:
-        length = len(str(len(ls)))
         getval = itemgetter(("name", "path")[args.full_path])
         for i, a in enumerate(ls, 1):
             name = getval(a)
-            print(f"[\x1b[1m{str(i).rjust(length)}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
+            if show_number:
+                print(f"[\x1b[1m{str(i).rjust(length)}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
+            else:
+                print(a["id"], _colored_name(name, a["is_dir"]), flush=True)
 
 
 def treedir(client: P115Client, argv: str | list[str]):
@@ -250,6 +279,7 @@ def treedir(client: P115Client, argv: str | list[str]):
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-f", "--full-path", action="store_true", help="显示完整路径")
     parser.add_argument("-fi", "--show-full-info", action="store_true", help="输出完整信息字典")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -259,6 +289,7 @@ def treedir(client: P115Client, argv: str | list[str]):
         return
 
     full_path = args.full_path
+    show_number = args.show_number
     if (value := args.value) is None:
         value = next(filter_pos_int(clipboard_get().split()), "")
     if share_code := args.share_code:
@@ -270,8 +301,11 @@ def treedir(client: P115Client, argv: str | list[str]):
             it: Iterable[dict] = share_traverse_tree_dfs(client, share_code, cid=id, full_path=full_path)
         else:
             it = traverse_tree_dfs(client, id, with_path=full_path, with_ancestors=full_path)
-        for attr in it:
-            print(json_dumps(attr), flush=True)
+        for i, attr in enumerate(it, 1):
+            if show_number:
+                print(f"[\x1b[1m{i}\x1b[0m]", json_dumps(attr), flush=True)
+            else:
+                print(json_dumps(attr), flush=True)
     else:
         n_dirs = 0
         n_files = -1
@@ -280,11 +314,13 @@ def treedir(client: P115Client, argv: str | list[str]):
             sit = share_traverse_tree_line(client, share_code, cid=id, with_id=True, full_path=full_path, colored=True)
         else:
             sit = traverse_tree_line(client, id, with_id=True, full_path=full_path, colored=True)
-        for line in sit:
+        for i, line in enumerate(sit, 1):
             if line.endswith("/"):
                 n_dirs += 1
             else:
                 n_files += 1
+            if show_number:
+                line = f"[\x1b[1m{i}\x1b[0m] {line}"
             print(line, flush=True)
         print(f"\n{n_dirs} directories, {n_files} files, took {time()-start_t:.6f} seconds")
 
@@ -297,6 +333,7 @@ def listfile(client: P115Client, argv: str | list[str]):
     parser.add_argument("-f", "--full-path", action="store_true", help="显示完整路径")
     parser.add_argument("-fi", "--show-full-info", action="store_true", help="输出完整信息字典")
     parser.add_argument("-r", "--recursive", action="store_true", help="是否穿透目录树")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -306,6 +343,7 @@ def listfile(client: P115Client, argv: str | list[str]):
         return
 
     full_path = args.full_path
+    show_number = args.show_number
     recursive = args.recursive
     if (value := args.value) is None:
         value = next(filter_pos_int(clipboard_get().split()), "")
@@ -323,16 +361,22 @@ def listfile(client: P115Client, argv: str | list[str]):
             from .tool import iterdir
             it = iterdir(client, id, hold_top=True, ensure_file=True)
     if args.show_full_info:
-        for a in it:
-            print(json_dumps(a), flush=True)
+        for i, a in enumerate(it, 1):
+            if show_number:
+                print(f"[\x1b[1m{i}\x1b[0m]", json_dumps(a), flush=True)
+            else:
+                print(json_dumps(a), flush=True)
     else:
         getval = itemgetter(("name", "path")[args.full_path])
         for i, a in enumerate(it, 1):
             name = getval(a)
-            print(f"[\x1b[1m{i}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
+            if show_number:
+                print(f"[\x1b[1m{i}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
+            else:
+                print(a["id"], _colored_name(name, a["is_dir"]), flush=True)
 
 
-# TODO: 应当支持各种筛选参数，以及索引范围
+# TODO: 应当支持各种筛选参数
 def search(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="搜索，支持网盘和分享")
     parser.add_argument("value", nargs="?", default=".", help="关键词")
@@ -341,9 +385,11 @@ def search(client: P115Client, argv: str | list[str]):
     parser.add_argument("-sf", "--suffix", default="", help="后缀，即扩展名")
     parser.add_argument("-tp", "--type", default=0, type=int, help="文件类型")
     parser.add_argument("-fc", default=0, type=int, choices=(0, 1, 2), help="筛选文件或目录：0:全部（默认） 1:只显示目录 2:只显示文件")
-    parser.add_argument("-a", "--app", default="web", help="使用指定 app（设备）的接口")
-    parser.add_argument("-n", "--number", default=0, type=int, help="获取数据条数，最大 10,000")
+    parser.add_argument("-a", "--app", default="android", help="使用指定 app（设备）的接口")
+    parser.add_argument("-o", "--offset", default=0, type=int, help="开始索引，范围 0-9,999")
+    parser.add_argument("-l", "--limit", default=0, type=int, help="获取数据条数，最大 10,000")
     parser.add_argument("-fi", "--show-full-info", action="store_true", help="输出完整信息字典")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -357,10 +403,16 @@ def search(client: P115Client, argv: str | list[str]):
     suffix = args.suffix
     type = args.type
     ensure_file = (None, False, True)[args.fc]
+    show_number = args.show_number
     app = args.app
-    number = args.number
-    if number <= 0:
-        number = 10_000
+    offset = args.offset
+    if offset < 0:
+        offset = 0
+    elif offset >= 10_000:
+        return
+    limit = args.limit
+    if limit <= 0:
+        limit = 10_000
     if share_code := args.share_code:
         from .tool import share_search_iter
         it = share_search_iter(
@@ -370,7 +422,8 @@ def search(client: P115Client, argv: str | list[str]):
             cid=cid, 
             suffix=suffix, 
             type=type, 
-            page_size=number, 
+            offset=offset, 
+            page_size=limit, 
             ensure_file=ensure_file, 
         )
     else:
@@ -382,25 +435,32 @@ def search(client: P115Client, argv: str | list[str]):
             suffix=suffix, 
             type=type, 
             app=app, 
-            page_size=number, 
+            offset=offset, 
+            page_size=limit, 
             ensure_file=ensure_file, 
         )
     if args.show_full_info:
-        for a in islice(it, number):
-            print(json_dumps(a), flush=True)
+        for i, a in enumerate(islice(it, limit), 1):
+            if show_number:
+                print(f"[\x1b[1m{i}\x1b[0m]", json_dumps(a), flush=True)
+            else:
+                print(json_dumps(a), flush=True)
     else:
-        for i, a in enumerate(islice(it, number), 1):
+        for i, a in enumerate(islice(it, limit), 1):
             name = a["name"]
-            print(f"[\x1b[1m{i}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
+            if show_number:
+                print(f"[\x1b[1m{i}\x1b[0m]", a["id"], _colored_name(name, a["is_dir"]), flush=True)
+            else:
+                print(a["id"], _colored_name(name, a["is_dir"]), flush=True)
 
 
 def url(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="批量获取下载链接")
     parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
-    parser.add_argument("-c", "--cid", type=int, default=0, help="顶层目录 id")
     parser.add_argument("-s", "--share-code", help="分享码、分享口令或者分享链接")
     parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
     parser.add_argument("-a", "--app", default="", help="使用指定 app（设备）的接口")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -410,31 +470,36 @@ def url(client: P115Client, argv: str | list[str]):
         return
 
     share_code = args.share_code
-    cid = args.cid
     user_agent = args.user_agent
     app = args.app
     if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
-    for value in values:
+        values = list(filter_pos_int(clipboard_get().split()))
+    show_number = args.show_number
+    length = len(values)
+    for i, value in enumerate(values, 1):
         if not value:
             continue
-        url = get_url(
-            client, 
-            value, 
-            share_code=share_code, 
-            cid=cid, 
-            user_agent=user_agent, 
-            app=app, 
-        )
-        if share_code:
-            print(url, "#value=", value, sep="", flush=True)
-        else:
-            print(url, "#value=", value, "&headers=", json_dumps(url["headers"]), sep="", flush=True)
+        with suppress(P115OSError):
+            url0 = get_url(
+                client, 
+                value, 
+                share_code=share_code, 
+                user_agent=user_agent, 
+                app=app, 
+            )
+            if share_code:
+                url = str(url0)
+            else:
+                url = f"{url0}#headers={json_dumps(url0["headers"])}"
+            if show_number:
+                url = f"[\x1b[1m{str(i).rjust(length)}\x1b[0m] {url}"
+            print(url, flush=True)
 
 
 def pic_url(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="批量获取不大于 50 MB 文件的下载链接（视为图片处理）")
-    parser.add_argument("values", nargs="*", help="参数，可以是 sha1、id、pickcode、path 等，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
+    parser.add_argument("values", nargs="*", help="参数，可以是 sha1、id、pickcode、path（本地上传） 等，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -452,7 +517,9 @@ def pic_url(client: P115Client, argv: str | list[str]):
     from .util import is_valid_sha1
 
     if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
+        values = list(filter_pos_int(clipboard_get().split()))
+    show_number = args.show_number
+    i = 0
     for value in values:
         if not value:
             continue
@@ -460,15 +527,27 @@ def pic_url(client: P115Client, argv: str | list[str]):
             if isdir(value):
                 for p in iterdir(value, predicate=lambda p: not p.name.startswith("."), max_depth=-1, follow_symlinks=True):
                     if p.is_file() and p.stat().st_size <= 1024 * 1024 * 50:
-                        print(upload_host_image(client, p, base_url=True), "#path=", p.path, sep="", flush=True)
+                        url = str(upload_host_image(client, p, base_url=True))
+                        if show_number:
+                            i += 1
+                            url = f"[\x1b[1m{i}\x1b[0m] " + url
+                        print(url, flush=True)
                 continue
             elif isfile(value):
                 if stat(value).st_size <= 1024 * 1024 * 50:
-                    print(upload_host_image(client, value, base_url=True), "#path=", value, sep="", flush=True)
+                    url = str(upload_host_image(client, value, base_url=True))
+                    if show_number:
+                        i += 1
+                        url = f"[\x1b[1m{i}\x1b[0m] " + url
+                    print(url, flush=True)
                 continue
             elif is_valid_sha1(value) or value.startswith("fhnimg_"):
                 sha1 = value
-                print(get_pic_url(client, sha1), "#sha1=", sha1, sep="", flush=True)
+                url = get_pic_url(client, sha1)
+                if show_number:
+                    i += 1
+                    url = f"[\x1b[1m{i}\x1b[0m] " + url
+                print(url, flush=True)
                 continue
         id = get_id(client, value=value)
         if not id:
@@ -477,12 +556,19 @@ def pic_url(client: P115Client, argv: str | list[str]):
         if attr["is_dir"]:
             from .tool import iter_files
             for a in iter_files(client, attr["id"], type=2, max_size=1024 * 1024 * 50, max_workers=0, app="web"):
-                print(get_pic_url(client, a["sha1"]), "#sha1=", a["sha1"], "&id=", a["id"], "&name=", a["name"], sep="", flush=True)
+                url = get_pic_url(client, a["sha1"])
+                if show_number:
+                    i += 1
+                    url = f"[\x1b[1m{i}\x1b[0m] " + url
+                print(url, flush=True)
             continue
         elif attr["size"] >= 1024 * 1024 * 50:
             continue
-        sha1 = attr["sha1"]
-        print(get_pic_url(client, sha1), "#sha1=", sha1, "&id=", attr["id"], "&name=", attr["name"], sep="", flush=True)
+        url = get_pic_url(client, attr["sha1"])
+        if show_number:
+            i += 1
+            url = f"[\x1b[1m{i}\x1b[0m] " + url
+        print(url, flush=True)
 
 
 def m3u8(client: P115Client, argv: str | list[str]):
@@ -490,6 +576,7 @@ def m3u8(client: P115Client, argv: str | list[str]):
     parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
     parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
     parser.add_argument("-a", "--app", default="android", help="使用指定 app（设备）的接口")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -499,46 +586,29 @@ def m3u8(client: P115Client, argv: str | list[str]):
         return
 
     if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
+        values = list(filter_pos_int(clipboard_get().split()))
     user_agent = args.user_agent
     app = args.app
-    if app == "open":
-        fs_video: Callable = client.fs_video_open
-    elif app in ("", "web", "desktop", "aps"):
-        #fs_video = client.fs_video
-        for value in values:
-            id = get_id(client, value=value)
-            if not id:
-                continue
-            content = client.request(
-                url = f"https://115.com/api/video/m3u8/{client.to_pickcode(id)}.m3u8", 
-                headers={"user-agent": user_agent}, 
-                parse=False, 
-                raise_for_status=False, 
-            )
-            if content:
-                parts = content.decode("ascii").split("\r\n")
-                print(max(
-                    (int(attr.split(',')[2].partition("x")[2]), url) 
-                    for attr, url in zip(parts[1::2], parts[2::2])
-                )[1] + f"&id={id}", flush=True)
-        return
-    else:
-        fs_video = partial(client.fs_video_app, app=app)
-
-    for value in values:
+    show_number = args.show_number
+    length = len(values)
+    for i, value in enumerate(values, 1):
         id = get_id(client, value=value)
         if not id:
             continue
-        resp = fs_video(id)
-        if resp["state"] and (ls := resp["data"]["video_url"]):
-            print(max(ls, key=lambda a: a["height"])["url"] + f"&id={id}", flush=True)
+        with suppress(P115OSError):
+            res_to_url = get_m3u8_urls(client, id, user_agent=user_agent, app=app)
+            if res_to_url:
+                url = res_to_url[max(res_to_url)]
+                if show_number:
+                    url = f"[\x1b[1m{str(i).rjust(length)}\x1b[0m] " + url
+                print(url, flush=True)
 
 
 def music(client: P115Client, argv: str | list[str]):
     parser = ArgumentParser(prog="批量获取音乐播放链接")
     parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
     parser.add_argument("-a", "--app", default="android", help="使用指定 app（设备）的接口")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -550,16 +620,18 @@ def music(client: P115Client, argv: str | list[str]):
     app = args.app
     get_url = client.download_url_music
     if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
-    for value in values:
+        values = list(filter_pos_int(clipboard_get().split()))
+    show_number = args.show_number
+    length = len(values)
+    for i, value in enumerate(values, 1):
         id = get_id(client, value=value)
         if not id:
             continue
-        try:
-            url = get_url(id, app=app)
-        except P115OSError:
-            continue
-        print(url + f"&id={id}", flush=True)
+        with suppress(P115OSError):
+            url = str(get_url(id, app=app))
+            if show_number:
+                url = f"[\x1b[1m{str(i).rjust(length)}\x1b[0m] " + url
+            print(url, flush=True)
 
 
 def video(client: P115Client, argv: str | list[str]):
@@ -567,6 +639,7 @@ def video(client: P115Client, argv: str | list[str]):
     parser.add_argument("values", metavar="value", nargs="*", help="取值，id、pickcode 或 path，如果不提供则从剪贴板获取（如果取得到的话，此时必须全是 id）")
     parser.add_argument("-u", "--user-agent", default="", help="请求头中的 User-Agent")
     parser.add_argument("-a", "--app", default="android", help="使用指定 app（设备）的接口")
+    parser.add_argument("-n", "--show-number", action="store_true", help="显示编号")
 
     if isinstance(argv, str):
         argv = shlex_split(argv)
@@ -577,18 +650,19 @@ def video(client: P115Client, argv: str | list[str]):
 
     user_agent = args.user_agent
     app = args.app
-    get_url = client.download_url
     if not (values := args.values):
-        values = filter_pos_int(clipboard_get().split())
-    for value in values:
-        id = get_id(client, value=value)
-        if not id:
+        values = list(filter_pos_int(clipboard_get().split()))
+    show_number = args.show_number
+    length = len(values)
+    for i, value in enumerate(values, 1):
+        if not value:
             continue
-        try:
-            url = get_url(id, app=app, is_video=True, user_agent=user_agent)
-        except P115OSError:
-            continue
-        print(url + f"&id={id}", flush=True)
+        with suppress(P115OSError):
+            url0 = get_url(client, value, is_video=True, user_agent=user_agent, app=app)
+            url = f"{url0}#headers={json_dumps(url0["headers"])}"
+            if show_number:
+                url = f"[\x1b[1m{str(i).rjust(length)}\x1b[0m] {url}"
+            print(url, flush=True)
 
 
 # TODO: 允许筛选想要下载的文件
@@ -1359,3 +1433,4 @@ elif system() == "Windows":
 
     __all__.extend(("play_video", "play_music", "play"))
 
+# TODO: 再增加一个命令，可以在命令行罗列文件系统，并且可以打开文件，用 textual 实现

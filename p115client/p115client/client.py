@@ -2492,24 +2492,11 @@ class P115OpenClient(ClientRequestMixin):
         try:
             return get_stable_point(self.user_id)
         except KeyError:
-            resp = self.fs_files({"show_dir": 1, "limit": 1, "cid": 0})
+            self.fs_mkdir("云下载")
+            resp = self.fs_files({"show_dir": 1, "limit": 1, "cid": 0, "cur": 1})
             check_response(resp)
-            if resp["data"]:
-                info = resp["data"][0]
-                pickcode = info["pc"]
-            else:
-                if hasattr(self, "upload_file_sample"):
-                    resp = self.upload_file_sample(b"", "U_120_0")
-                    check_response(resp)
-                    pickcode = resp["data"]["pick_code"]
-                else:
-                    resp = self.upload_file(b"", filename="test")
-                    pickcode = resp["data"]["pickcode"]
-                    try:
-                        self.fs_delete(self.to_id(pickcode))
-                    except Exception:
-                        pass
-            return set_stable_point(self.user_id, pickcode)
+            info = resp["data"][0]
+            return set_stable_point(self.user_id, info["pc"])
 
     @overload
     def refresh_access_token(
@@ -3027,6 +3014,7 @@ class P115OpenClient(ClientRequestMixin):
     def download_url_video(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         *, 
         async_: Literal[False] = False, 
@@ -3037,6 +3025,7 @@ class P115OpenClient(ClientRequestMixin):
     def download_url_video(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         *, 
         async_: Literal[True], 
@@ -3046,6 +3035,7 @@ class P115OpenClient(ClientRequestMixin):
     def download_url_video(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         *, 
         async_: Literal[False, True] = False, 
@@ -9134,6 +9124,7 @@ class P115Client(P115OpenClient):
     def download_url_doc(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         app: str = "web", 
         *, 
@@ -9145,6 +9136,7 @@ class P115Client(P115OpenClient):
     def download_url_doc(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         app: str = "web", 
         *, 
@@ -9155,6 +9147,7 @@ class P115Client(P115OpenClient):
     def download_url_doc(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         app: str = "web", 
         *, 
@@ -9208,6 +9201,7 @@ class P115Client(P115OpenClient):
     def download_url_image(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         *, 
         async_: Literal[False] = False, 
@@ -9218,6 +9212,7 @@ class P115Client(P115OpenClient):
     def download_url_image(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         *, 
         async_: Literal[True], 
@@ -9227,6 +9222,7 @@ class P115Client(P115OpenClient):
     def download_url_image(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         *, 
         async_: Literal[False, True] = False, 
@@ -9324,6 +9320,7 @@ class P115Client(P115OpenClient):
     def download_url_video(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         app: str = "android", 
         *, 
@@ -9335,6 +9332,7 @@ class P115Client(P115OpenClient):
     def download_url_video(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         app: str = "android", 
         *, 
@@ -9345,6 +9343,7 @@ class P115Client(P115OpenClient):
     def download_url_video(
         self, 
         pickcode: str | int, 
+        /, 
         user_agent: str = "", 
         app: str = "android", 
         *, 
@@ -9663,24 +9662,26 @@ class P115Client(P115OpenClient):
             headers.setdefault("user-agent", "")
         else:
             headers["user-agent"] = user_agent
-        if method.upper() == "POST":
-            def parse(resp, content: bytes, /) -> dict:
-                json = json_maybe_decrypt_loads(content)
+        is_post = method.upper() == "POST"
+        def parse(resp, content: bytes, /) -> dict:
+            json = json_maybe_decrypt_loads(content)
+            if is_post:
                 if json["state"] and (data := json.get("data")):
                     json["data"] = json_loads(rsa_decrypt(data))
-                if "set-cookie" in resp.headers:
-                    if isinstance(resp.headers, Mapping):
-                        match = CRE_SET_COOKIE.search(resp.headers["set-cookie"])
-                        if match is not None:
-                            headers["cookie"] = match[0]
-                    else:
-                        for k, v in reversed(resp.headers.items()):
-                            if k == "set-cookie" and CRE_SET_COOKIE.match(v) is not None:
-                                headers["cookie"] = v
-                                break
-                json["headers"] = headers
-                return json
-            request_kwargs.setdefault("parse", parse)
+            if "set-cookie" in resp.headers:
+                if isinstance(resp.headers, Mapping):
+                    match = CRE_SET_COOKIE.search(resp.headers["set-cookie"])
+                    if match is not None:
+                        headers["cookie"] = match[0]
+                else:
+                    for k, v in reversed(resp.headers.items()):
+                        if k == "set-cookie" and CRE_SET_COOKIE.match(v) is not None:
+                            headers["cookie"] = v
+                            break
+            json["headers"] = headers
+            return json
+        request_kwargs.setdefault("parse", parse)
+        if is_post:
             request_kwargs["data"] = {"data": rsa_encrypt(dumps(payload)).decode("ascii")}
             return self.request(
                 url=api, 
@@ -9689,20 +9690,6 @@ class P115Client(P115OpenClient):
                 **request_kwargs, 
             )
         else:
-            def parse(resp, content: bytes, /) -> dict:
-                json = json_maybe_decrypt_loads(content)
-                if "set-cookie" in resp.headers:
-                    if isinstance(resp.headers, Mapping):
-                        match = CRE_SET_COOKIE.search(resp.headers["set-cookie"])
-                        if match is not None:
-                            headers["cookie"] = match[0]
-                    else:
-                        for k, v in reversed(resp.headers.items()):
-                            if k == "set-cookie" and CRE_SET_COOKIE.match(v) is not None:
-                                headers["cookie"] = v
-                                break
-                json["headers"] = headers
-                return json
             request_kwargs.setdefault("parse", parse)
             return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
@@ -21395,9 +21382,10 @@ class P115Client(P115OpenClient):
     @overload
     def fs_video_m3u8(
         self, 
+        pickcode: str | int, 
         /, 
-        pickcode: str, 
-        definition: int = 0, 
+        definition: int | str = 0, 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://115.com", 
         *, 
         async_: Literal[False] = False, 
@@ -21407,9 +21395,10 @@ class P115Client(P115OpenClient):
     @overload
     def fs_video_m3u8(
         self, 
+        pickcode: str | int, 
         /, 
-        pickcode: str, 
-        definition: int = 0, 
+        definition: int | str = 0, 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://115.com", 
         *, 
         async_: Literal[True], 
@@ -21418,9 +21407,10 @@ class P115Client(P115OpenClient):
         ...
     def fs_video_m3u8(
         self, 
+        pickcode: str | int, 
         /, 
-        pickcode: str, 
-        definition: int = 0, 
+        definition: int | str = 0, 
+        user_agent: None | str = None, 
         base_url: str | Callable[[], str] = "https://115.com", 
         *, 
         async_: Literal[False, True] = False, 
@@ -21440,13 +21430,22 @@ class P115Client(P115OpenClient):
             - 3: HD 超清（约为 720p）
             - 4: UD 1080P（约为 1080p）
             - 5: BD 4K
-            - 100: 原画（尺寸和原始的相同）
+            - 100: YH 原画（尺寸和原始的相同）
         :param async_: 是否异步
         :param request_kwargs: 其余请求参数
 
         :return: 接口返回值
         """
-        api = complete_url(f"/api/video/m3u8/{pickcode}.m3u8", base_url=base_url, query={"definition": definition})
+        api = complete_url(
+            f"/api/video/m3u8/{self.to_pickcode(pickcode)}.m3u8", 
+            base_url=base_url, 
+            query={"definition": definition}, 
+        )
+        headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
+        if user_agent is None:
+            headers.setdefault("user-agent", "")
+        else:
+            headers["user-agent"] = user_agent
         request_kwargs.setdefault("parse", False)
         return self.request(url=api, async_=async_, **request_kwargs)
 

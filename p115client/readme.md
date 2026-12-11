@@ -7,10 +7,7 @@
 
 # p115client
 
-[p115client](https://github.com/ChenyangGao/p115client) 是一个 [115 网盘](https://115.com) 的 [Python](https://python.org) 客户端模块，支持同步和异步操作，全面封装了各种 **web**、**app** 和 **[open](https://www.yuque.com/115yun/open/)** 接口。
-
-> [!CAUTION]  
-> $\color{red}{0.0.9.7 版本，很多工具函数有较大变动，并且删掉了一些函数，介意勿用}$
+[p115client](https://github.com/ChenyangGao/p115client) 是一个 [115 网盘](https://115.com) 的客户端  [Python](https://python.org) 模块，支持同步和异步操作，封装了很多 **web**、**app** 和 **[open](https://www.yuque.com/115yun/open/)** 接口。
 
 ## 原创玄幻小说《叶不凡修仙记》
 
@@ -62,34 +59,54 @@ client = P115Client(Path("~/115-cookies.txt").expanduser())
 client = P115Client.from_path()
 ```
 
-如果想要调用接口返回时自动捕获 [405](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/405) HTTP 响应码，然后进行自动的扫码登录，并把更新后的 <kbd>cookies</kbd> 写回文件，然后重试接口调用
+你也可以直接扫码登录，此时要选择一个 `app`，默认为 "alipaymini"
 
 ```python
-client = P115Client(Path("~/115-cookies.txt").expanduser())
+client = P115Client(app="alipaymini")
 ```
 
-所以综上，推荐的初始化代码为
+各种 app，可以查看
 
 ```python
-from p115client import P115Client
-from pathlib import Path
-
-client = P115Client(Path("~/115-cookies.txt").expanduser())
+from p115client.const import AVAILABLE_APPS
 ```
+
+| No. | ssoent | app        | description          |
+|-----|--------|------------|----------------------|
+| 01  | A1     | web        | 115生活_网页端       |
+| 02  | D1     | ios        | 115生活_苹果端       |
+| 03  | D3     | 115ios     | 115_苹果端           |
+| 04  | F1     | android    | 115生活_安卓端       |
+| 05  | F3     | 115android | 115_安卓端           |
+| 06  | H1     | ipad       | 115生活_苹果平板端   |
+| 07  | H3     | 115ipad    | 115_苹果平板端       |
+| 08  | I1     | tv         | 115生活_安卓电视端   |
+| 09  | I2     | apple_tv   | 115生活_苹果电视端   |
+| 10  | M1     | qandriod   | 115管理_安卓端       |
+| 11  | N1     | qios       | 115管理_苹果端       |
+| 12  | O1     | qipad      | 115管理_苹果平板端   |
+| 13  | P1     | os_windows | 115生活_Windows端    |
+| 14  | P2     | os_mac     | 115生活_macOS端      |
+| 15  | P3     | os_linux   | 115生活_Linux端      |
+| 16  | P7     | os_harmony | 115生活_鸿蒙电脑端   |
+| 17  | R1     | wechatmini | 115生活_微信小程序端 |
+| 18  | R2     | alipaymini | 115生活_支付宝小程序 |
+| 19  | S1     | harmony    | 115_鸿蒙端           |
+| 20  | S2     | qharmony   | 115管理_鸿蒙端       |
 
 #### 2. 用 AppID 创建实例
 
-如果你有一个申请通过的开放接口的应用，则可以创建开放接口的客户端实例
+如果你有一个通过申请的开放接口的应用，则可以创建开放接口的客户端实例。
 
 你可以直接从一个 `P115Client` 实例拿到授权（自动扫码登录并授权）
 
 ```python
-app_id = <开放接口应用的 AppID>
-# 可以不传 app_id，因为有一个默认值
+# 开放接口应用的 AppID，默认值 100195125
+app_id = 100195125
 client_open = client.login_another_open(app_id)
 ```
 
-你也可以直接在 `P115Client` 实例上使用开放接口，此时会使用 `P115OpenClient` 的对应方法，但名字多一个 "_open" 后缀
+也可以直接在 `P115Client` 实例上使用开放接口，此时会使用 `P115OpenClient` 的对应方法，但名字多一个 "_open" 后缀
 
 ```python
 # 此时 client.fs_files_open 相当于 client_open.fs_files
@@ -104,25 +121,29 @@ from p115client import P115OpenClient
 client_open = P115OpenClient(refresh_token)
 ```
 
-或者手动扫码登录
+或者依靠手动扫码登录
 
 ```python
 client_open = P115OpenClient(app_id)
 ```
 
-所以综上，推荐的初始化代码为
+各种 AppID，可以查看
 
 ```python
-from p115client import P115Client, P115OpenClient
-from pathlib import Path
-
-client = P115Client(Path("~/115-cookies.txt").expanduser())
-client_open = client.login_another_open()
+from p115client.const import OPEN_APP_IDS
 ```
 
 ### 3. 接口调用
 
-> 我推荐你选择 [`ipython`](https://ipython.readthedocs.io/en/latest/) 作为执行环境，可以交互式地执行代码和分析结果
+> **研究**或**实验**时，我强烈推荐你使用 [`ipython`](https://ipython.readthedocs.io/en/latest/) 
+> 
+> ![ipython](https://life.115.com/imgload?h=fhnimg_6b1a1cd14aa24ee438307604a682a5914e1f7df6_0_0&i=1&t=0&ss=aafcc355792f43d8dd91003c237a61bac58de114&tt=1796873426 "ipython")
+> 
+> 或 [`xonsh`](https://xon.sh/contents.html) 
+> 
+> ![xonsh](https://q.115.com/imgload?r=fhnimg_6b1a1cd2b9c69f7ad0de5c5eea47d3277995495e_0_0&u=wDcjn2&s=CRGt2goKJUhscgAYVKaglQ&e=5&st=0&i=1 "xonsh")
+> 
+> 作为执行环境，可以交互式地执行代码和分析结果，并且我还为这两个环境添加了一些命令行工具，这同样在 [`ptipython`](https://pypi.org/project/ptipython/)、[`jupyter`](https://jupyter.org)、[`qtconsole`](https://qtconsole.readthedocs.io/en/stable/) 等用到 `ipython` 的工具中生效。
 
 所有需要直接或间接执行 HTTP 请求的接口，都有同步和异步的调用方式
 
@@ -130,37 +151,21 @@ client_open = client.login_another_open()
 # 同步调用
 client.method(payload)
 client.method(payload, async_=False)
+```
 
+```python
 # 异步调用
 await client.method(payload, async_=True)
 ```
 
-它们都能接受一个参数 `request`，具体要求可以查看 [`P115Client.request`](https://p115client.readthedocs.io/en/latest/reference/module/client.html#p115client.client.P115Client.request) 的文档。我也封装了一些模块, 它们都能提供一个符合要求的 `request` 函数。更一般的实现，可以参考 [`python-http_request`](https://pypi.org/project/python-http_request/)。
-
-1. [aiohttp_client_request](https://pypi.org/project/aiohttp_client_request/)
-1. [aiosonic_request](https://pypi.org/project/aiosonic_request/)
-1. [asks_request](https://pypi.org/project/asks_request/)
-1. [blacksheep_client_request](https://pypi.org/project/blacksheep_client_request/)
-1. [curl_cffi_request](https://pypi.org/project/curl_cffi_request/)
-1. [http_client_request](https://pypi.org/project/http_client_request/)
-1. [httpcore_request](https://pypi.org/project/httpcore_request/)
-1. [httpx_request](https://pypi.org/project/httpx_request/)
-1. [niquests_request](https://pypi.org/project/niquests_request/)
-1. [pycurl_request](https://pypi.org/project/pycurl_request/)
-1. [python-urlopen](https://pypi.org/project/python-urlopen/)
-1. [requests_request](https://pypi.org/project/requests_request/)
-1. [tornado_client_request](https://pypi.org/project/tornado_client_request/)
-1. [urllib3_request](https://pypi.org/project/urllib3_request/)
-1. [urllib3_future_request](https://pypi.org/project/urllib3_future_request/)
-
-**注意**：从根本上讲，所有接口的封装，最终都会调用 `P115Client.request`
+还有一个 request 方法，可以在请求时，自动附上认证的 cookie 或 authorization 头部
 
 ```python
 url = "https://webapi.115.com/files"
-response = client.request(url=url, params={"cid": 0, "show_dir": 1})
+response = client.request(url=url, params={"cid": 0, "show_dir": 1}, async_=False)
 ```
 
-当你需要构建自己的扩展模块，以增加一些新的 115 web 接口时，就需要用到此方法了
+当你需要构建自己的扩展模块，以增加一些新的 115 接口封装时，就需要用到 request 方法了
 
 ```python
 from collections.abc import Coroutine
@@ -241,7 +246,7 @@ class MyCustom115Client(P115Client):
 
 ### 4. 检查响应
 
-接口被调用后，如果返回的是 [dict](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict) 类型的数据（说明原本是 [JSON](https://www.json.org)），则可以用 `p115client.check_response` 执行检查。首先会查看其中名为 "state" 的键的对应值，如果为  True、1 或不存在，则原样返回被检查的数据；否则，"state" 的对应值大概是 False 或 0，说明有问题出现，会根据实际情况抛出一个异常，但都是 `p115client.P115OSError` 的实例。
+接口被调用后，如果返回的是 [dict](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict) 类型的数据（说明原本是 [JSON](https://www.json.org)），则可以用 `p115client.check_response` 执行检查。首先会查看其中名为 "state" 的键的对应值，如果为  True、1 或不存在，则原样返回被检查的数据；否则，"state" 的对应值大概是 False 或 0，说明有问题出现，会根据实际情况抛出一个异常，都是 `p115client.P115OSError` 的实例。
 
 ```python
 from p115client import check_response
@@ -257,7 +262,9 @@ data = await check_response(client.method(payload, async_=True))
 
 ### 5. 辅助工具
 
-一些简单的封装工具可能是必要的，特别是那种实现起来代码量比较少，可以封装成单个函数的。我把平常使用过程中，积累的一些经验具体化为一组工具函数。这些工具函数分别有着不同的功能，如果组合起来使用，或许能解决很多问题。
+一些进一步的封装工具可能是必要的，特别是能整合 web、app 和 open 接口的通用版本，以及在若干次试验后，配置出的最有效、最能规避风控的组合。
+
+[https://p115client.readthedocs.io/en/latest/reference/tool/](https://p115client.readthedocs.io/en/latest/reference/tool/)
 
 ```python
 from p115client import tool
@@ -265,9 +272,11 @@ from p115client import tool
 
 ### 6. 实用案例
 
-我写了几篇文章，介绍了 <kbd>p115client</kbd> 的一些实践案例
+我还写了几篇文章，介绍了 <kbd>p115client</kbd> 的一些实践案例。
 
-https://p115client.readthedocs.io/en/latest/example/index.html
+[https://p115client.readthedocs.io/en/latest/example/](https://p115client.readthedocs.io/en/latest/example/)
+
+这些文章的内容，也可能随着版本的更新而变得错误，请自行验证判断。
 
 ## 其它资源
 
