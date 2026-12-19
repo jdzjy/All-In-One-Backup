@@ -23,13 +23,17 @@ class ClassifyPan115AccountErrorTests(unittest.TestCase):
             "操作频繁",
             "115 API 429",
             "too many requests",
+            # web 端点 50029 只说明该端点不可用，复合报错须可重试/换号
+            "app：TimeoutError；chrome：TimeoutError；web：[errno 50029] 当前版本过低，请升级到最新版本下载。（HTTP 200）",
         ]
         for message in cases:
             self.assertEqual(classify_pan115_account_error(ValueError(message)), "transient", message)
 
-    def test_html_page_is_expired_for_account_but_retryable_for_listing(self):
+    def test_html_page_is_transient_for_account_and_retryable_for_listing(self):
+        # 网页页面多为 115 限流/风控（404 页曾误判 Cookie 失效导致账号冷却），
+        # 现在按 transient 处理，不冷却账号；真失效靠明确的登录错误识别。
         message = "115 分享列表 返回了网页页面（HTTP 200），可能是 115 Cookie 失效、需要验证或接口临时风控"
-        self.assertEqual(classify_pan115_account_error(ValueError(message)), "expired")
+        self.assertEqual(classify_pan115_account_error(ValueError(message)), "transient")
         from app.pan115_transfer import _is_transient_share_list_error
 
         self.assertTrue(_is_transient_share_list_error(ValueError(message)))

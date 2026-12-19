@@ -547,10 +547,10 @@ class Pan115TransferClient:
                 # 账号失效/分享失效/限流换端点也一样，立即短路，别三端点全试
                 # 再拼一串重复错误（还会加重限流、误伤账号池判断）；这类错误与
                 # 端点健康无关，不记失败分
-                if classify_pan115_account_error(error) in ("expired", "share_gone") or is_pan115_rate_limited_error(error):
+                if classify_pan115_account_error(error) in ("expired", "share_gone", "file_gone") or is_pan115_rate_limited_error(error):
                     raise
                 record_pan115_download_endpoint(self._cookie, label, False)
-                errors.append(f"{label}：{error}")
+                errors.append(f"{label}：{error or type(error).__name__}")
 
         raise ValueError("；".join(dict.fromkeys(errors)) or "115 未返回文件直链")
 
@@ -846,6 +846,9 @@ _PAN115_EXPIRED_ERROR_RE = re.compile(
 # "separate"、"429" 命中 errno/文件 ID 中的子串等误判。
 _PAN115_TRANSIENT_ERROR_RE = re.compile(
     r"操作频繁|请稍后|频繁|too\s+many|\brate[-\s]?limit\w*|\b429\b|\b404\b|错误页|返回了网页页面"
+    # web 端点偶发 50029「版本过低」只说明该端点不可用，app/chrome 端点
+    # 或换号重试仍可成功，按 transient 处理而非直接判文件失败
+    r"|\[errno\s*50029\]|版本过低"
     r"|局域网直链|直链预检[^。；]*\b(?:403|404|429)\b|\bHTTP\s*(?:403|404|429|5\d\d)\b"
     r"|\btimed?\s*out\b|\btimeout\b|\b\w*timeout\w*\b|连接(?:超时|失败|被重置|重置)|网络(?:异常|超时|错误)",
     re.IGNORECASE,
@@ -861,6 +864,12 @@ _PAN115_SHARE_GONE_ERROR_RE = re.compile(
     r"\[errno\s*4100010\]|分享已取消|分享已被取消|分享不存在|分享已过期|分享已失效",
     re.IGNORECASE,
 )
+# 源文件本身已不在 115 上（errno 50015 文件不存在或已删除）：终态错误，
+# 重试/换号/冷却账号都无意义，直接报「源文件已删除」（2026-12-19 悠悠式实测）
+_PAN115_FILE_GONE_ERROR_RE = re.compile(
+    r"\[errno\s*50015\]|文件不存在或已删除|源文件已删除",
+    re.IGNORECASE,
+)
 
 
 def is_pan115_rate_limited_error(error: Exception) -> bool:
@@ -872,14 +881,16 @@ def _is_transient_share_list_error(error: Exception) -> bool:
 
 
 def classify_pan115_account_error(error: Exception) -> str:
-    """分类 115 账号错误：expired（Cookie 失效/账号不可用）/ transient（限流风控）/ share_gone（分享失效）/ other。"""
+    """分类 115 账号错误：expired（Cookie 失效）/ transient（限流风控）/ share_gone（分享失效）/ file_gone（源文件已删除）/ other。"""
     message = str(error)
+    if _PAN115_FILE_GONE_ERROR_RE.search(message):
+        return "file_gone"
     if _PAN115_SHARE_GONE_ERROR_RE.search(message):
         # 分享取消/不存在时复合报错里可能同时出现"返回了网页页面"，须先判分享失效，避免误冷却账号
         return "share_gone"
     # 结构化标记优先于文案正则：自家风控网页错误绝不能被文案里的词误判 expired
     kind = getattr(error, "pan115_error_kind", "")
-    if kind in ("transient", "expired", "share_gone"):
+    if kind in ("transient", "expired", "share_gone", "file_gone"):
         return str(kind)
     # 风控网页（HTML 页）先于 expired：旧文案含「Cookie 失效」曾把临时风控
     # 误判账号失效、transient 重试永远轮不到（P1）；复合报错被 str() 拼接后
