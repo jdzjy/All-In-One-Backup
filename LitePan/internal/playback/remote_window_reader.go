@@ -339,6 +339,9 @@ func (r *remoteWindowReader) readRangeOnce(ctx context.Context, off int64, dest 
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			_ = resp.Body.Close()
+			if try == 1 {
+				return 0, domain.Errorf(domain.CodeDriverError, "上游临时地址刷新后仍不可用：HTTP %d", resp.StatusCode)
+			}
 			newLink, refreshed, refreshErr := r.lh.refreshAfterFailure(ctx, link, resp.StatusCode)
 			if refreshErr != nil {
 				return 0, refreshErr

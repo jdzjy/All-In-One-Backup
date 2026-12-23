@@ -23,8 +23,6 @@ const (
 	scanLifetime     = 15 * time.Minute
 	maxScanPlans     = 8
 	backupTempMinAge = time.Hour
-	// coverExtractTempMinAge 封面提取临时文件超过 1 小时未清理即视为异常中断残留。
-	coverExtractTempMinAge = time.Hour
 )
 
 type Service struct {
@@ -71,7 +69,6 @@ func (s *Service) Scan(ctx context.Context) (Report, error) {
 	items = append(items, scrapeItems...)
 	items = append(items, s.scanUploadTemps()...)
 	items = append(items, s.scanOfflineTemps(ctx)...)
-	items = append(items, s.scanCoverExtractTemps()...)
 
 	if s.opts.BackupTempScan != nil {
 		entries, scanErr := s.opts.BackupTempScan(ctx, backupTempMinAge)
@@ -106,7 +103,6 @@ func (s *Service) Scan(ctx context.Context) (Report, error) {
 		items = append(items, logItems...)
 	}
 	items = append(items, s.scanCache(ctx)...)
-	items = append(items, s.scanCoverExtractSession()...)
 
 	if s.opts.DB != nil {
 		garbage, dbErr := s.opts.DB.ScanGarbage(ctx)
@@ -175,7 +171,7 @@ func buildReport(scanID string, plan scanPlan) Report {
 		{Key: CategoryStrm, Label: "STRM 残留", Description: "未关联目录、空目录、系统杂项和失效刮削索引"},
 		{Key: CategoryTemp, Label: "临时文件", Description: "上传、离线下载及备份恢复遗留的本地临时数据"},
 		{Key: CategoryLogs, Label: "历史日志", Description: "保留今天，清理今天之前的按日日志"},
-		{Key: CategoryCache, Label: "缓存数据", Description: "元数据缓存和 FUSE 本地读缓存，清理后会按需重建"},
+		{Key: CategoryCache, Label: "缓存数据", Description: "元数据缓存、FUSE 本地读缓存和插件运行缓存，清理后会按需重建"},
 		{Key: CategoryDatabase, Label: "数据库整理", Description: "清理无主记录、历史记录和废弃表，也可压缩 SQLite 空闲页"},
 	}
 	byKey := make(map[string]*Group, len(defs))
@@ -293,19 +289,17 @@ func (s *Service) LatestReport() (Report, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// 报告不自动过期，返回最近一次扫描，直到重新扫描覆盖或程序重启。
 	var bestID string
-	var bestCreated time.Time
-	var bestPlan scanPlan
+	var best scanPlan
 	for id, plan := range s.scans {
-		if bestID == "" || plan.createdAt.After(bestCreated) {
-			bestID, bestCreated, bestPlan = id, plan.createdAt, plan
+		if bestID == "" || plan.createdAt.After(best.createdAt) {
+			bestID, best = id, plan
 		}
 	}
 	if bestID == "" {
 		return Report{}, false
 	}
-	return buildReport(bestID, bestPlan), true
+	return buildReport(bestID, best), true
 }
 
 func (s *Service) trimScansLocked() {

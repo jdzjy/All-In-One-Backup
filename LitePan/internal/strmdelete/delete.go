@@ -286,14 +286,22 @@ func (s *Service) resolveTarget(ctx context.Context, task *domain.StrmTask, rel 
 		}
 		last := i == len(parts)-1
 		var matches []domain.FileItem
+		excludedCandidates := 0
 		for _, item := range items {
-			if last && !isDir && !s.strm.IsTaskMediaFile(task, item.Name) {
+			if (!last && !item.IsDir) || !targetNameMatches(item, name, last, isDir) {
 				continue
 			}
-			matched := targetNameMatches(item, name, last, isDir)
-			if matched && ((!last && item.IsDir) || (last && item.IsDir == isDir)) {
-				matches = append(matches, item)
+			if last && !isDir && !s.strm.IsTaskMediaFile(task, item.Name) {
+				// 调整任务扩展名后，旧链接仍可能对应被排除的媒体；不把字幕、NFO、图片等 sidecar 算作歧义。
+				if !s.strm.IsMetadataExtension(item.Name) {
+					excludedCandidates++
+				}
+				continue
 			}
+			matches = append(matches, item)
+		}
+		if last && len(matches) == 1 && excludedCandidates > 0 {
+			return nil, "", domain.Errorf(domain.CodeValidation, "存在已排除的同名媒体，已停止删除：%s", rel)
 		}
 		if len(matches) != 1 {
 			return nil, "", domain.Errorf(domain.CodeNotFound, "路径不存在或不唯一：%s", strings.Join(parts[:i+1], "/"))
@@ -312,6 +320,9 @@ func targetNameMatches(item domain.FileItem, localName string, last, targetIsDir
 		return false
 	}
 	if last && !targetIsDir {
+		if strings.EqualFold(strm.LocalStrmFileName(item.Name, true), localName) {
+			return true
+		}
 		localStem := strings.TrimSuffix(localName, filepath.Ext(localName))
 		remoteStem := strings.TrimSuffix(item.Name, filepath.Ext(item.Name))
 		return strings.EqualFold(remoteStem, localStem) || strings.EqualFold(strm.SafeStem(remoteStem), localStem)

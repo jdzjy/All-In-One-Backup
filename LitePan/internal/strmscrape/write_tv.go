@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -106,7 +105,7 @@ func (s *Service) writeTVExtras(ctx context.Context, data *tvSeasonData, g workG
 	if interval < 200*time.Millisecond {
 		interval = 300 * time.Millisecond
 	}
-	seasonDirs := listLocalSeasonDirs(g.absDir)
+	seasonDirs := g.seasonDirs()
 	if err := s.writeSeasonPosters(ctx, data, g, overwrite, seasonDirs); err != nil {
 		return err
 	}
@@ -158,13 +157,13 @@ func indexLocalTVFiles(g workGroup, seasonDirs []seasonDir) (map[int]string, map
 	episodeFiles := map[[2]int]string{}
 	for _, entry := range g.entries {
 		season, episode := parseStrmSeasonEpisode(entry.absPath)
-		if season == nil {
+		if season == nil || seasonDirConflictsFilename(entry.absPath, *season) {
 			continue
 		}
 		if _, ok := seasonPaths[*season]; !ok {
 			seasonPaths[*season] = ""
 		}
-		if episode == nil || seasonDirConflictsFilename(entry.absPath, *season) {
+		if episode == nil {
 			continue
 		}
 		key := [2]int{*season, *episode}
@@ -279,21 +278,24 @@ type seasonDir struct {
 	absPath string
 }
 
-func listLocalSeasonDirs(showDir string) []seasonDir {
-	entries, err := os.ReadDir(showDir)
-	if err != nil {
+// seasonDirs 只取当前作品的 STRM 实际关联的直属季目录，避免重新枚举时越过排除范围。
+func (g workGroup) seasonDirs() []seasonDir {
+	if g.flatFile != "" {
 		return nil
 	}
 	var out []seasonDir
-	for _, d := range entries {
-		if !d.IsDir() {
+	seen := map[string]bool{}
+	prefix := g.relKey + "/"
+	for _, entry := range g.entries {
+		rel, underWork := strings.CutPrefix(filepath.ToSlash(entry.relPath), prefix)
+		name, _, nested := strings.Cut(rel, "/")
+		if !underWork || !nested || seen[name] {
 			continue
 		}
-		n := rules.ParseSeasonDirNumber(d.Name())
-		if n == nil {
-			continue
+		seen[name] = true
+		if n := rules.ParseSeasonDirNumber(name); n != nil {
+			out = append(out, seasonDir{number: *n, absPath: filepath.Join(g.absDir, name)})
 		}
-		out = append(out, seasonDir{number: *n, absPath: filepath.Join(showDir, d.Name())})
 	}
 	return out
 }

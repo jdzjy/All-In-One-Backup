@@ -19,24 +19,22 @@ const (
 )
 
 const (
-	kindStrmOrphan     = "strm_orphan"
-	kindStrmEmpty      = "strm_empty"
-	kindSystemFile     = "system_file"
-	kindScrapeIndex    = "scrape_index"
-	kindUploadTemp     = "upload_temp"
-	kindCoverExtract   = "cover_extract_temp"
-	kindOfflineTemp    = "offline_temp"
-	kindBackupTemp     = "backup_temp"
-	kindExpiredLog     = "expired_log"
-	kindExpiredCache   = "expired_cache"
-	kindMetadata       = "metadata_cache"
-	kindFuseCache      = "fuse_cache"
-	kindCoverSession   = "cover_session"
-	kindDatabaseRows   = "database_rows"
-	kindNotifications  = "read_notifications"
-	kindStrmRunHistory = "strm_run_history"
-	kindDatabaseTables = "database_tables"
-	kindDatabase       = "database"
+	kindStrmOrphan        = "strm_orphan"
+	kindStrmEmpty         = "strm_empty"
+	kindSystemFile        = "system_file"
+	kindScrapeIndex       = "scrape_index"
+	kindUploadTemp        = "upload_temp"
+	kindOfflineTemp       = "offline_temp"
+	kindBackupTemp        = "backup_temp"
+	kindExpiredLog        = "expired_log"
+	kindExpiredCache      = "expired_cache"
+	kindMetadata          = "metadata_cache"
+	kindFuseCache         = "fuse_cache"
+	kindDatabaseRows      = "database_rows"
+	kindNotifications     = "read_notifications"
+	kindStrmRunHistory    = "strm_run_history"
+	kindDatabaseTables    = "database_tables"
+	kindDatabase          = "database"
 )
 
 const (
@@ -136,12 +134,11 @@ type Options struct {
 	BackupTempClean    func(context.Context, []string, time.Duration) (int, int64, error)
 	FuseCacheStats     func(context.Context) (FuseStats, error)
 	ClearFuseCache     func(context.Context) error
-	CoverExtractStats  func() (files, frames int, bytes int64)
-	ClearCoverExtract  func() (files, frames int, bytes int64)
 	AfterMetadataClear func()
 }
 
 type planItem struct {
+	fingerprint string
 	Item
 	Kind       string
 	TargetPath string

@@ -157,8 +157,8 @@ func (p *Planner) loadSettings() {
 	if !p.cfg.Recursive && p.cfg.TargetDirectoryID != "" {
 		p.recursive = true
 	}
-	p.parentID = strings.TrimSpace(p.cfg.TargetDirectoryID)
-	p.targetRootID = strings.TrimSpace(p.cfg.TargetRootID)
+	p.parentID = p.cfg.TargetDirectoryID
+	p.targetRootID = p.cfg.TargetRootID
 	if p.actionType != "move" {
 		p.targetRootID = ""
 	}

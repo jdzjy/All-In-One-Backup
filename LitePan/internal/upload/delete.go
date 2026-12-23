@@ -2,10 +2,12 @@ package upload
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
 	"litepan/internal/domain"
+	"litepan/internal/driver"
 )
 
 func (m *Manager) Delete(ctx context.Context, taskID string, deleteUploadedFile bool) (bool, error) {
@@ -238,12 +240,88 @@ func (m *Manager) removeDeletedTask(ctx context.Context, taskID string) error {
 	if err := m.stopTaskForDelete(ctx, taskID); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	live := m.tasks[taskID]
+	var current *taskState
+	if live != nil {
+		copy := *live
+		current = &copy
+	}
+	m.mu.Unlock()
+	if current == nil {
+		return domain.Errorf(domain.CodeInternal, "任务正在停止，请稍后再次删除")
+	}
+	if err := m.cleanupRemoteUploadState(ctx, current); err != nil {
+		return fmt.Errorf("清理上传临时状态失败: %w", err)
+	}
 	popped := m.popTask(taskID)
 	if popped == nil {
 		return domain.Errorf(domain.CodeInternal, "任务正在停止，请稍后再次删除")
 	}
 	m.cleanupLocalSourceAfterDelete(popped)
 	return nil
+}
+
+func (m *Manager) cleanupRemoteUploadState(ctx context.Context, st *taskState) error {
+	if st == nil || st.remoteStateCleaned || len(st.resumeData) == 0 || m.exec == nil {
+		return nil
+	}
+	if _, ok := st.resumeData["temp_path"]; !ok {
+		return nil
+	}
+	err := m.exec.RunMaintenance(ctx, st.AccountID, func(drv driver.Driver) error {
+		cleaner, ok := drv.(driver.UploadStateCleaner)
+		if !ok {
+			return nil
+		}
+		return cleaner.CleanupUploadState(ctx, st.resumeData)
+	})
+	if err != nil {
+		m.log.Warn("清理上传断点临时文件失败", "task_id", st.TaskID, "err", err)
+		return err
+	}
+	return nil
+}
+
+// PrepareAccountUploadCleanup 只清理账号关联上传任务的临时状态，不删除任务；账号删除事务成功后再移除任务。
+func (m *Manager) PrepareAccountUploadCleanup(ctx context.Context, accountID int64) error {
+	if accountID <= 0 {
+		return nil
+	}
+	m.mu.Lock()
+	ids := make([]string, 0)
+	for id, st := range m.tasks {
+		if uploadTaskUsesAccount(st, accountID) {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.mu.Lock()
+		live := m.tasks[id]
+		var snapshot *taskState
+		if live != nil && !live.remoteStateCleaned {
+			copy := *live
+			snapshot = &copy
+		}
+		m.mu.Unlock()
+		if snapshot == nil {
+			continue
+		}
+		if err := m.cleanupRemoteUploadState(ctx, snapshot); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		if live := m.tasks[id]; live != nil {
+			live.remoteStateCleaned = true
+		}
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+func uploadTaskUsesAccount(st *taskState, accountID int64) bool {
+	return st.AccountID == accountID || (isCrossTransferDownload(st) && st.SourceAccountID == accountID)
 }
 
 func isTerminalUploadStatus(status string) bool {

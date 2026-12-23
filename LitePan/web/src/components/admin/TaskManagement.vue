@@ -982,7 +982,7 @@ function closeBranchDialog() {
 
 async function onBranchFolderPicked(payload: { accountId: number; parentId: string; path: string; dirs?: string[] }) {
   if (!branchTask.value?.id) return;
-  const taskPath = (branchTask.value.path || "/").replace(/\/+$/, "") || "/";
+  const taskPath = (branchTask.value.path || "").replace(/\/+$/, "");
   const picked = (payload.path || "/").replace(/\/+$/, "") || "/";
   if (picked !== taskPath && !picked.startsWith(`${taskPath}/`)) {
     toast.error("分支目录必须在任务源目录下");

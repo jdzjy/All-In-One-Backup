@@ -231,7 +231,7 @@ func fromFuseMountDTO(in fuseMountDTO) (*domain.FuseMount, error) {
 	return &domain.FuseMount{
 		Name:       strings.TrimSpace(in.Name),
 		AccountID:  in.AccountID,
-		RootItemID: strings.TrimSpace(in.RootItemID),
+		RootItemID: in.RootItemID,
 		RootPath:   strings.TrimSpace(in.RootPath),
 		MountPoint: mp,
 		ReadOnly:   in.ReadOnly,

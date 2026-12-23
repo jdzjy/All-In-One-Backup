@@ -23,33 +23,25 @@ func (s *Service) ForceStopTask(ctx context.Context, id int64) (bool, error) {
 		s.mu.Unlock()
 		return false, nil
 	}
-	task, err := s.repo.Get(ctx, id)
-	if err != nil {
-		return false, err
-	}
 	if cancel != nil {
 		cancel()
 	}
 	s.mu.Lock()
-	delete(s.running, id)
-	delete(s.taskCancels, id)
+	delete(s.waitingRuns, id)
 	delete(s.pendingRun, id)
 	s.markInternalMutationLocked(id)
-	if task.AccountID > 0 {
-		delete(s.runningAccounts, task.AccountID)
-	}
 	s.mu.Unlock()
-	s.endLiveScan(id)
 	return true, nil
 }
 
 func (s *Service) clearTaskRunState(taskID int64, accountID int64) {
+	wasRunning := s.running[taskID]
 	delete(s.waitingRuns, taskID)
 	delete(s.running, taskID)
 	delete(s.taskCancels, taskID)
 	delete(s.pendingRun, taskID)
 	s.markInternalMutationLocked(taskID)
-	if accountID > 0 {
+	if wasRunning && accountID > 0 {
 		delete(s.runningAccounts, accountID)
 	}
 }

@@ -106,7 +106,10 @@ func (s *Service) scheduleOnce(ctx context.Context) {
 		}
 		due := !nextRun.After(now)
 		if due {
-			nextRun = advanceNextRun(rule.TriggerType, cfg, nextRun)
+			nextRun = advanceNextRunPast(rule.TriggerType, cfg, nextRun, now)
+			if !nextRun.After(now) {
+				continue
+			}
 		} else if nextRun.Equal(rule.NextRunAt) {
 			continue
 		}
@@ -119,6 +122,22 @@ func (s *Service) scheduleOnce(ctx context.Context) {
 			s.submitRun(rule.ID, "schedule", true)
 		}
 	}
+}
+
+// advanceNextRunPast 把停机期间错过的多次计划合并为一次补跑，并把下次时间推到现在之后。
+func advanceNextRunPast(triggerType string, cfg map[string]any, current, now time.Time) time.Time {
+	for steps := 0; steps < 100000 && !current.After(now); steps++ {
+		next := advanceNextRun(triggerType, cfg, current)
+		if next.IsZero() || !next.After(current) {
+			break
+		}
+		current = next
+	}
+	if !current.After(now) {
+		// 极端长时间停机（或异常旧时间）越过循环上限时，必须保证下次时间能推进到未来。
+		current = computeNextRun(triggerType, cfg, now)
+	}
+	return current
 }
 
 func computeNextRun(triggerType string, cfg map[string]any, base time.Time) time.Time {
@@ -235,6 +254,9 @@ func advanceIntervalRunAt(current time.Time, cfg map[string]any) time.Time {
 	h, m := parseClock(anyString(cfg["start_time"]))
 	interval := clampInt(anyInt(cfg["interval_hours"]), 1, 24*365)
 	candidate := current.Add(time.Duration(interval) * time.Hour)
+	if interval > 24 {
+		return candidate
+	}
 	if sameLocalDay(candidate, current) {
 		return candidate
 	}

@@ -13,12 +13,21 @@ type fileDTO struct {
 	Size    int64  `json:"size"`
 	IsDir   bool   `json:"is_dir"`
 	ModTime string `json:"mod_time,omitempty"`
+	IDKind  string `json:"id_kind,omitempty"`
 }
 
 func fileToDTO(f domain.FileItem) fileDTO {
 	dto := fileDTO{ID: f.ID, Name: f.Name, Size: f.Size, IsDir: f.IsDir}
 	dto.ModTime = FormatAPITime(f.ModTime)
+	dto.IDKind = apiFileIDKind(f.IDKind)
 	return dto
+}
+
+func apiFileIDKind(kind domain.IDKind) string {
+	if kind == domain.IDPath {
+		return "path"
+	}
+	return ""
 }
 
 func (h *Handler) listFiles(w http.ResponseWriter, r *http.Request) {

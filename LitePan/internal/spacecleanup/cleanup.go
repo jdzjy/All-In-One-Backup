@@ -102,8 +102,6 @@ func (s *Service) cleanupOne(ctx context.Context, item planItem) CleanupItemResu
 		result, err = s.cleanupScrapeIndex(ctx, item)
 	case kindUploadTemp:
 		result, err = s.cleanupUploadTemp(item)
-	case kindCoverExtract:
-		result, err = s.cleanupCoverExtractTemp(item)
 	case kindOfflineTemp:
 		result, err = s.cleanupOfflineTemp(ctx, item)
 	case kindBackupTemp:
@@ -116,8 +114,6 @@ func (s *Service) cleanupOne(ctx context.Context, item planItem) CleanupItemResu
 		result, err = s.cleanupMetadataCache(item)
 	case kindFuseCache:
 		result, err = s.cleanupFuseCache(ctx, item)
-	case kindCoverSession:
-		result, err = s.cleanupCoverSession(item)
 	case kindDatabaseRows, kindNotifications, kindDatabaseTables, kindStrmRunHistory:
 		result, err = s.cleanupDatabaseGarbage(ctx, item)
 	case kindDatabase:
@@ -195,12 +191,24 @@ func (s *Service) cleanupStrmPath(ctx context.Context, item planItem) (CleanupIt
 	if err != nil {
 		return result, err
 	}
-	if item.Kind == kindStrmEmpty && stats.files > 0 && !treeContainsOnlySystemJunk(target) {
+	if item.Kind == kindStrmEmpty && stats.files > 0 && stats.files != stats.junk {
 		result.Status, result.Message = "skipped", "目录在扫描后新增了有效文件"
 		return result, nil
 	}
-	if err := os.RemoveAll(target); err != nil {
-		return result, err
+	if stats.files != item.FileCount || stats.dirs != item.DirCount || stats.bytes != item.SizeBytes || stats.fingerprint != item.fingerprint {
+		result.Status, result.Message = "skipped", "内容在扫描后发生变化，请重新扫描"
+		return result, nil
+	}
+	if info.IsDir() {
+		if item.Kind == kindStrmOrphan && stats.files == stats.junk {
+			result.Status, result.Message = "skipped", "目录类型在扫描后发生变化，请重新扫描"
+			return result, nil
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return result, err
+		}
+	} else {
+		return removeRegularFile(result, target)
 	}
 	result.Status = "cleaned"
 	result.FreedBytes = stats.bytes
@@ -253,36 +261,6 @@ func (s *Service) cleanupScrapeIndex(ctx context.Context, item planItem) (Cleanu
 		result.Status = "cleaned"
 	}
 	return result, nil
-}
-
-// cleanupCoverExtractTemp 删除封面提取残留临时文件；执行前复核路径为根目录直接子文件且修改时间仍超 1 小时。
-func (s *Service) cleanupCoverExtractTemp(item planItem) (CleanupItemResult, error) {
-	result := CleanupItemResult{ID: item.ID, Name: item.Name}
-	path := filepath.Clean(item.TargetPath)
-	root := filepath.Clean(item.RootPath)
-	if !directChildOf(root, path) {
-		return result, fmt.Errorf("封面提取临时路径无效")
-	}
-	if !s.validCoverExtractTemp(root, filepath.Base(path)) {
-		return result, fmt.Errorf("封面提取临时文件名无效")
-	}
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		result.Status, result.Message = "skipped", "文件已不存在"
-		return result, nil
-	}
-	if err != nil {
-		return result, err
-	}
-	if !info.Mode().IsRegular() {
-		result.Status, result.Message = "skipped", "目标不再是普通文件"
-		return result, nil
-	}
-	if !info.ModTime().Before(time.Now().Add(-coverExtractTempMinAge)) {
-		result.Status, result.Message = "skipped", "文件较新，可能正在使用"
-		return result, nil
-	}
-	return removeRegularFile(result, path)
 }
 
 func (s *Service) cleanupUploadTemp(item planItem) (CleanupItemResult, error) {
@@ -377,10 +355,7 @@ func (s *Service) cleanupMetadataCache(item planItem) (CleanupItemResult, error)
 		return result, nil
 	}
 	stats := s.opts.Cache.Stats()
-	var diskBefore int64
-	if info, err := os.Stat(item.Path); err == nil {
-		diskBefore = info.Size()
-	}
+	diskBefore := pathSize(item.Path)
 	count := s.opts.Cache.ClearAll()
 	if s.opts.AfterMetadataClear != nil {
 		s.opts.AfterMetadataClear()
@@ -388,10 +363,7 @@ func (s *Service) cleanupMetadataCache(item planItem) (CleanupItemResult, error)
 	result.Status = "cleaned"
 	result.MemoryBytes = stats.Bytes
 	result.Files = int64(count)
-	var diskAfter int64
-	if info, err := os.Stat(item.Path); err == nil {
-		diskAfter = info.Size()
-	}
+	diskAfter := pathSize(item.Path)
 	if diskBefore > diskAfter {
 		result.FreedBytes = diskBefore - diskAfter
 	}
@@ -419,21 +391,6 @@ func (s *Service) cleanupFuseCache(ctx context.Context, item planItem) (CleanupI
 	return result, nil
 }
 
-func (s *Service) cleanupCoverSession(item planItem) (CleanupItemResult, error) {
-	result := CleanupItemResult{ID: item.ID, Name: item.Name}
-	if s.opts.ClearCoverExtract == nil {
-		result.Status, result.Message = "skipped", "视频海报生成服务未就绪"
-		return result, nil
-	}
-	files, frames, freed := s.opts.ClearCoverExtract()
-	if files == 0 && frames == 0 {
-		result.Status, result.Message = "skipped", "视频海报生成会话已为空"
-		return result, nil
-	}
-	result.Status, result.MemoryBytes, result.Files = "cleaned", freed, int64(files)
-	return result, nil
-}
-
 func (s *Service) cleanupDatabase(ctx context.Context, item planItem) (CleanupItemResult, error) {
 	result := CleanupItemResult{ID: item.ID, Name: item.Name}
 	if s.opts.DB == nil {
@@ -448,17 +405,11 @@ func (s *Service) cleanupDatabase(ctx context.Context, item planItem) (CleanupIt
 		result.Status, result.Message = "skipped", "数据库已经无需整理"
 		return result, nil
 	}
-	var before int64
-	if info, statErr := os.Stat(s.opts.DBPath); statErr == nil {
-		before = info.Size()
-	}
+	before := pathSize(s.opts.DBPath)
 	if err := s.opts.DB.Vacuum(ctx); err != nil {
 		return result, err
 	}
-	var after int64
-	if info, statErr := os.Stat(s.opts.DBPath); statErr == nil {
-		after = info.Size()
-	}
+	after := pathSize(s.opts.DBPath)
 	result.Status = "cleaned"
 	if before > after {
 		result.FreedBytes = before - after

@@ -155,11 +155,10 @@ func (d *Driver) CreateFolder(ctx context.Context, parentID, name string) (*doma
 	if err != nil {
 		return nil, err
 	}
-	folderName := strings.TrimSpace(name)
-	if folderName == "" {
+	if strings.TrimSpace(name) == "" {
 		return nil, domain.Errorf(domain.CodeValidation, "文件夹名称不能为空")
 	}
-	target := d.childPath(parentID, folderName)
+	target := d.childPath(parentID, name)
 	_ = ctx
 	// gowebdav 的 Mkdir 会把 405（已存在）改写成 201 误判成功，故先 Stat 探测。
 	if _, err := c.Stat(target); err == nil {
@@ -172,7 +171,7 @@ func (d *Driver) CreateFolder(ctx context.Context, parentID, name string) (*doma
 	}
 	return &domain.FileItem{
 		ID:     target,
-		Name:   folderName,
+		Name:   name,
 		IsDir:  true,
 		IDKind: domain.IDPath,
 	}, nil
@@ -346,14 +345,13 @@ func (d *Driver) ensureRemoteDir(c *gowebdav.Client, path string) error {
 
 func (d *Driver) RenameFile(ctx context.Context, fileID, newName string) error {
 	src := d.normalizePath(fileID)
-	name := strings.TrimSpace(newName)
 	if src == d.rootPath() {
 		return domain.Errorf(domain.CodeValidation, "根目录不支持重命名")
 	}
-	if name == "" {
+	if strings.TrimSpace(newName) == "" {
 		return domain.Errorf(domain.CodeValidation, "新名称不能为空")
 	}
-	dst := d.childPath(parentPath(src), name)
+	dst := d.childPath(parentPath(src), newName)
 	c, err := d.ensureClient()
 	if err != nil {
 		return err

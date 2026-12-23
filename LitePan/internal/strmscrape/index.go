@@ -16,7 +16,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const indexSchemaVersion = "2"
+// 旧索引按作品根过滤，升级后需按排除目录重建作品和集数。
+const indexSchemaVersion = "3"
 
 // TaskIndexPath 返回任务刮削索引库路径：data/strmscrape/{task_id}.sqlite
 func TaskIndexPath(dataDir string, taskID int64) string {
@@ -175,11 +176,10 @@ func (s *Service) rebuildIndexLocked(ctx context.Context, strmTaskID int64) erro
 	if !st.IsDir() {
 		return domain.Errorf(domain.CodeValidation, "STRM 输出目录无效：%s", root)
 	}
-	works, err := scanWorks(root)
+	works, err := s.GetScope(strmTaskID).scanWorks(root)
 	if err != nil {
 		return err
 	}
-	works = filterWorksByScope(works, s.GetScope(strmTaskID).ExcludedDirs)
 	items := make([]Item, 0, len(works))
 	rels := make([]string, 0, len(works))
 	for _, g := range works {

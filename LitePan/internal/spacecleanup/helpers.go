@@ -3,6 +3,7 @@ package spacecleanup
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func cleanPathSet(paths []string) map[string]struct{} {
 	out := make(map[string]struct{}, len(paths))
 	for _, path := range paths {
 		path = filepath.Clean(strings.TrimSpace(path))
-		if path != "" && path != "." {
+		if path != "." {
 			out[path] = struct{}{}
 		}
 	}
@@ -74,17 +75,26 @@ func pathsOverlap(a, b string) bool {
 }
 
 type treeStats struct {
-	bytes int64
-	files int64
-	dirs  int64
+	fingerprint string
+	bytes       int64
+	files       int64
+	dirs        int64
+	junk        int64
 }
 
 func inspectTree(path string) (treeStats, error) {
 	var out treeStats
-	err := filepath.WalkDir(path, func(_ string, entry fs.DirEntry, walkErr error) error {
+	h := sha256.New()
+	err := filepath.WalkDir(path, func(current string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		// WalkDir 按路径排序，只比较元信息，不读取文件内容。
+		fmt.Fprintf(h, "%s\x00%d:%d:%d\n", strings.TrimPrefix(current, path), info.Mode().Type(), info.Size(), info.ModTime().UnixNano())
 		if entry.Type()&os.ModeSymlink != 0 {
 			out.files++
 			return nil
@@ -93,15 +103,23 @@ func inspectTree(path string) (treeStats, error) {
 			out.dirs++
 			return nil
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
 		out.files++
 		out.bytes += info.Size()
+		if isSystemJunk(entry.Name()) {
+			out.junk++
+		}
 		return nil
 	})
+	out.fingerprint = string(h.Sum(nil))
 	return out, err
+}
+
+func pathSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
 }
 
 func itemID(kind, target string) string {

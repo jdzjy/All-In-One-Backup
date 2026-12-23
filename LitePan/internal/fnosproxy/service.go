@@ -77,6 +77,9 @@ type Service struct {
 	cacheEntries           map[*cachedSource]struct{}
 	cacheConfig            string
 	cacheConfigInitialized bool
+
+	mediaInfoMu      sync.Mutex
+	mediaInfoRunning map[string]struct{}
 }
 
 type Options struct {
@@ -529,9 +532,7 @@ func (s *Service) logPlaybackRequest(r *http.Request, route string) {
 	)
 }
 
-// logPlaybackOutcome 在 debug 级别记录播放请求最终的处理结果。
-// 只看「请求来源」无法区分「解析成功交给播放器」和「静默透传给上游」，两者在日志里长得一样。
-// 只记目标 host，不记完整地址：STRM 地址里可能带 token/签名。
+// logPlaybackOutcome 记录最终处理结果；只记 host，不记可能含 token 的完整地址。
 func (s *Service) logPlaybackOutcome(action, mediaSourceID, itemID, playURL string) {
 	host := ""
 	if u, err := url.Parse(playURL); err == nil {

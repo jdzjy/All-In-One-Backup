@@ -12,12 +12,11 @@ import (
 const verifyAfterMoveDelay = time.Second
 
 func isPathFileID(fileID string) bool {
-	id := strings.TrimSpace(fileID)
-	return strings.Contains(id, "/")
+	return strings.Contains(fileID, "/")
 }
 
 func pathBasename(path string) string {
-	normalized := strings.TrimRight(strings.TrimSpace(path), "/")
+	normalized := strings.TrimRight(path, "/")
 	if normalized == "" {
 		return ""
 	}
@@ -28,8 +27,8 @@ func pathBasename(path string) string {
 }
 
 func joinPath(parent, name string) string {
-	parentNorm := strings.TrimRight(strings.TrimSpace(parent), "/")
-	childName := strings.Trim(strings.TrimSpace(name), "/")
+	parentNorm := strings.TrimRight(parent, "/")
+	childName := strings.Trim(name, "/")
 	if childName == "" {
 		if parentNorm == "" {
 			return "/"
@@ -64,8 +63,8 @@ func (e *Executor) applyPathMoveResult(action *moplan.PlanAction, targetParentID
 }
 
 func (e *Executor) remapPathPrefix(oldPrefix, newPrefix string) {
-	oldPrefix = strings.TrimRight(strings.TrimSpace(oldPrefix), "/")
-	newPrefix = strings.TrimRight(strings.TrimSpace(newPrefix), "/")
+	oldPrefix = strings.TrimRight(oldPrefix, "/")
+	newPrefix = strings.TrimRight(newPrefix, "/")
 	if oldPrefix == "" || oldPrefix == newPrefix {
 		return
 	}
@@ -88,8 +87,8 @@ func (e *Executor) remapPathPrefix(oldPrefix, newPrefix string) {
 	moplan.NormalizeDiagnostics(e.plan.Diagnostics)
 	if followers, ok := e.plan.Diagnostics["meta_followers"].([]map[string]any); ok {
 		for _, entry := range followers {
-			if sourceDirID, _ := entry["source_dir_id"].(string); sourceDirID == oldPrefix {
-				entry["source_dir_id"] = newPrefix
+			if sourceDirID, ok := entry["source_dir_id"].(string); ok {
+				entry["source_dir_id"] = rewrite(sourceDirID)
 			}
 		}
 	}
@@ -188,16 +187,19 @@ func (e *Executor) plannedRelocateFileIDs(sourceDirID string) map[string]struct{
 	return out
 }
 
-func (e *Executor) plannedMetaSourceDirs() map[string]struct{} {
-	out := map[string]struct{}{}
+func (e *Executor) plannedMetadata(sourceID string) (hasMeta bool, tvRootExts map[string]struct{}) {
 	moplan.NormalizeDiagnostics(e.plan.Diagnostics)
 	followers, _ := e.plan.Diagnostics["meta_followers"].([]map[string]any)
 	for _, entry := range followers {
-		if dirID := strings.TrimSpace(fmt.Sprint(entry["source_dir_id"])); dirID != "" {
-			out[dirID] = struct{}{}
+		if entry["source_dir_id"] != sourceID {
+			continue
+		}
+		hasMeta = true
+		if entry["scope"] == "tv_root" {
+			return true, metaExtSet(entry["meta_exts"])
 		}
 	}
-	return out
+	return hasMeta, nil
 }
 
 func (e *Executor) canWholeDirMove(sourceID, sourceLabel string, promotedFromTVTree bool) bool {
@@ -207,7 +209,7 @@ func (e *Executor) canWholeDirMove(sourceID, sourceLabel string, promotedFromTVT
 		return false
 	}
 	plannedFiles := e.plannedRelocateFileIDs(sourceID)
-	plannedMetaDirs := e.plannedMetaSourceDirs()
+	hasMeta, tvRootExts := e.plannedMetadata(sourceID)
 	for _, item := range items {
 		if item.IsDir {
 			if promotedFromTVTree {
@@ -219,7 +221,12 @@ func (e *Executor) canWholeDirMove(sourceID, sourceLabel string, promotedFromTVT
 		if _, ok := plannedFiles[item.ID]; ok {
 			continue
 		}
-		if _, ok := plannedMetaDirs[sourceID]; ok && e.isMetadataFile(item.Name) {
+		// 整体搬运也要遵守作品根目录白名单，其他文件留给逐项整理。
+		if tvRootExts != nil {
+			if isTVRootMetadata(item.Name, tvRootExts) {
+				continue
+			}
+		} else if hasMeta && e.isMetadataFile(item.Name) {
 			continue
 		}
 		e.log(fmt.Sprintf("[执行] 源目录「%s」含非整理文件「%s」，改用新建目录", sourceLabel, item.Name))

@@ -1,6 +1,5 @@
 <template>
   <div class="automation-page">
-    <template v-if="viewMode === 'list'">
       <section class="admin-panel-table-wrap automation-list-panel">
         <div class="panel-head">
           <div>
@@ -146,199 +145,205 @@
           </div>
         </div>
       </Teleport>
-    </template>
 
-    <template v-else>
-      <div class="builder-grid">
-        <div class="builder-main">
-          <div class="sec-title">
-            当
-            <span class="hint">满足触发条件时启动</span>
-          </div>
-          <div v-if="form.trigger_type" class="node choice-node" @click="openTriggerPicker">
-            <div class="node-main compact">
-              <div class="node-ico trigger"><SvgIcon name="clock" size="1em" /></div>
-              <div class="node-body">
-                <div class="node-title">{{ triggerNodeTitle }}</div>
-                <div class="node-sub">{{ triggerNodeSub }}</div>
-              </div>
-              <span class="node-chev"><SvgIcon name="chevron-right" size="1em" /></span>
+    <AppModal
+      :open="viewMode === 'builder'"
+      bare
+      size="xl"
+      @close="backToList"
+    >
+      <SplitDialogFrame
+        class="automation-builder-frame"
+        width="1080px"
+        side-width="260px"
+        height="auto"
+        max-height="none"
+        min-height="520px"
+        @close="backToList"
+      >
+        <template #side>
+          <aside class="flow-rail" aria-label="流程预览">
+            <div class="flow-rail-head">
+              <h2 class="flow-rail-title">流程预览</h2>
+              <span class="flow-rail-count">{{ flowPreviewItems.length }} 步</span>
             </div>
-          </div>
-          <div v-else class="node add-node" @click="openTriggerPicker">
-            <div class="node-main">
-              <div class="node-ico trigger"><SvgIcon name="clock" size="1em" /></div>
-              <div class="node-body">
-                <div class="node-title ph">添加触发条件</div>
-                <div class="node-sub">时间 / 间隔 / 第三方通知</div>
-              </div>
-            </div>
-          </div>
 
-          <div class="sec-title after-title">
-            就执行
-            <span class="hint">某个任务</span>
-          </div>
-
-          <div class="flow-list">
-            <div
-              v-if="form.actions[0]"
-              class="node action-node primary-action"
-              data-action-index="0"
-            >
-              <div class="node-main compact" @click="openActionConfigFromCard(0)">
-                <div class="node-ico act" :class="form.actions[0].type">
-                  <SvgIcon :name="actionIcon(form.actions[0].type)" size="1em" />
+            <div v-if="flowPreviewItems.length" class="flow-rail-steps">
+              <div
+                v-for="(item, index) in flowPreviewItems"
+                :key="`${item.type}-${index}`"
+                class="flow-rail-item"
+                :class="{ trigger: item.type === 'trigger', error: item.issue }"
+              >
+                <div class="flow-rail-dot">
+                  <template v-if="item.issue"><SvgIcon name="times" size="1em" /></template>
+                  <template v-else>{{ item.type === 'trigger' ? '当' : index + 1 - (form.trigger_type ? 1 : 0) }}</template>
                 </div>
+                <div class="flow-rail-copy">
+                  <div class="flow-rail-item-title">{{ item.title }}</div>
+                  <div v-if="item.issue" class="flow-rail-error">{{ item.issue.message }}</div>
+                  <div v-else-if="item.meta || item.condition" class="flow-rail-meta-row">
+                    <span v-if="item.meta" class="flow-rail-meta">{{ item.meta }}</span>
+                    <span v-if="item.condition" class="flow-rail-condition">{{ item.condition }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p v-else class="flow-rail-empty">配置触发条件和执行动作后，这里会实时显示完整流程。</p>
+
+            <div class="flow-rail-status" :class="{ ok: validationOk, error: hasValidationError }">
+              <template v-if="hasValidationError">
+                <SvgIcon name="times" size="1em" />
+                请先处理标记的步骤
+              </template>
+              <template v-else-if="validationOk">
+                <SvgIcon name="check-circle" size="1em" />
+                流程可保存
+              </template>
+              <template v-else>
+                <span class="flow-rail-status-dot" aria-hidden="true"></span>
+                保存前会自动校验流程
+              </template>
+            </div>
+          </aside>
+        </template>
+
+        <section class="builder-editor" aria-label="联动编辑">
+          <header class="builder-editor-head">
+            <div class="builder-editor-kicker">自动联动</div>
+            <h2 class="builder-editor-title">{{ editingRule ? '编辑联动' : '新建联动' }}</h2>
+          </header>
+
+          <div class="builder-editor-body">
+            <div class="sec-title">
+              当
+              <span class="hint">满足触发条件时启动</span>
+            </div>
+            <div v-if="form.trigger_type" class="node choice-node" @click="openTriggerPicker">
+              <div class="node-main compact">
+                <div class="node-ico trigger"><SvgIcon name="clock" size="1em" /></div>
                 <div class="node-body">
-                  <div class="node-title">{{ actionNodeTitle(form.actions[0]) }}</div>
-                  <div class="node-sub">{{ actionNodeSub(form.actions[0]) }}</div>
+                  <div class="node-title">{{ triggerNodeTitle }}</div>
+                  <div class="node-sub">{{ triggerNodeSub }}</div>
                 </div>
-                <button class="node-del" type="button" title="移除" draggable="false" @dragstart.stop.prevent @click.stop="removeAction(0)">
-                  <SvgIcon name="times" size="1em" />
-                </button>
+                <span class="node-chev"><SvgIcon name="chevron-right" size="1em" /></span>
               </div>
             </div>
-            <div v-else class="node add-node" @click="openActionPicker(0)">
+            <div v-else class="node add-node" @click="openTriggerPicker">
               <div class="node-main">
-                <div class="node-ico add"><SvgIcon name="plus" size="1em" /></div>
+                <div class="node-ico trigger"><SvgIcon name="clock" size="1em" /></div>
                 <div class="node-body">
-                  <div class="node-title ph">选择要执行的任务</div>
-                  <div class="node-sub">整理 / STRM / 延迟 / Emby/JF 扫库</div>
+                  <div class="node-title ph">添加触发条件</div>
+                  <div class="node-sub">时间 / 间隔 / 第三方通知</div>
                 </div>
               </div>
             </div>
 
-            <div class="sec-title linked-title">
+            <div class="sec-title after-title action-title-row">
               <div>
-                联动执行
-                <span class="hint">可选，可添加多个执行任务</span>
+                执行动作
+                <span class="hint">至少一个，按顺序执行；后续动作可设置条件</span>
               </div>
               <button
-                v-if="linkedActionItems.length > 1"
+                v-if="sortableActionItems.length > 1"
                 class="sort-mode-btn"
                 type="button"
-                :class="{ active: linkedSortMode }"
-                @click="toggleLinkedSortMode"
+                :class="{ active: actionSortMode }"
+                @click="toggleActionSortMode"
               >
-                <SvgIcon :name="linkedSortMode ? 'check' : 'up-down-left-right'" size="1em" />
-                {{ linkedSortMode ? '完成排序' : '排序' }}
+                <SvgIcon :name="actionSortMode ? 'check' : 'up-down-left-right'" size="1em" />
+                {{ actionSortMode ? '完成排序' : '排序' }}
               </button>
             </div>
 
-            <div
-              v-if="linkedSortMode && draggingActionIndex !== null && linkedActionItems.length > 0"
-              class="action-drop-zone"
-              data-action-drop-index="1"
-              :class="{ active: isActiveDropIndex(1) }"
-            >
-              <span>放到这里</span>
-            </div>
-
-            <template v-for="item in visibleLinkedActionItems" :key="item.action.id">
-              <div
-                class="node action-node"
-                :class="{ sortable: linkedSortMode }"
-                :data-action-index="item.index"
-                @pointerdown="startActionPointerDrag(item.index, $event)"
-              >
-                <div class="node-main compact" @click="openActionConfigFromCard(item.index)">
-                  <div class="node-ico act" :class="item.action.type">
-                    <SvgIcon :name="actionIcon(item.action.type)" size="1em" />
-                  </div>
+            <div class="flow-list">
+              <div v-if="form.actions.length === 0" class="node add-node" @click="openActionPicker(0)">
+                <div class="node-main">
+                  <div class="node-ico add"><SvgIcon name="plus" size="1em" /></div>
                   <div class="node-body">
-                    <div class="node-title">{{ actionNodeTitle(item.action) }}</div>
-                    <div class="node-sub">{{ actionNodeSub(item.action) }}</div>
+                    <div class="node-title ph">选择要执行的任务</div>
+                    <div class="node-sub">整理 / STRM / 延迟 / Emby/JF 扫库</div>
                   </div>
-                  <button class="node-del" type="button" title="移除" draggable="false" @dragstart.stop.prevent @click.stop="removeAction(item.index)">
-                    <SvgIcon name="times" size="1em" />
-                  </button>
                 </div>
               </div>
+
               <div
-                v-if="linkedSortMode && draggingActionIndex !== null"
+                v-if="actionSortMode && draggingActionIndex !== null && sortableActionItems.length > 0"
                 class="action-drop-zone"
-                :data-action-drop-index="item.index + 1"
-                :class="{ active: isActiveDropIndex(item.index + 1) }"
+                data-action-drop-index="0"
+                :class="{ active: isActiveDropIndex(0) }"
               >
                 <span>放到这里</span>
               </div>
-            </template>
 
-            <div class="node add-node" @click="openActionPicker(form.actions.length)">
-              <div class="node-main">
-                <div class="node-ico add"><SvgIcon name="plus" size="1em" /></div>
-                <div class="node-body">
-                  <div class="node-title ph">添加联动动作</div>
-                  <div class="node-sub">这一步可以不添加，需要时再串联后续任务</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div
-          v-if="dragGhost.visible"
-          class="action-drag-ghost"
-          :style="dragGhostStyle"
-        >
-          <div class="node-ico act" :class="dragGhost.type">
-            <SvgIcon :name="actionIcon(dragGhost.type)" size="1em" />
-          </div>
-          <div class="node-body">
-            <div class="node-title">{{ dragGhost.title }}</div>
-            <div class="node-sub">{{ dragGhost.sub }}</div>
-          </div>
-        </div>
-
-        <aside class="rail">
-          <div class="card flow-card" :class="{ pass: validationOk, fail: hasValidationError }">
-            <div class="flow-card-head">
-              <div class="ch">流程预览</div>
-              <button class="rail-back" type="button" @click="backToList">
-                <SvgIcon name="arrow-left" size="1em" />
-                返回列表
-              </button>
-            </div>
-            <div class="cb">
-              <div v-if="flowPreviewItems.length === 0" class="panel-sub">配置触发条件和执行动作后，这里会实时显示完整流程。</div>
-              <div v-else class="flow-preview">
+              <template v-for="item in visibleSortableActionItems" :key="item.action.id">
                 <div
-                  v-for="(item, index) in flowPreviewItems"
-                  :key="`${item.type}-${index}`"
-                  class="flow-preview-item"
-                  :class="{ trigger: item.type === 'trigger', error: item.issue }"
+                  class="node action-node"
+                  :class="{ sortable: actionSortMode }"
+                  :data-action-index="item.index"
+                  @pointerdown="startActionPointerDrag(item.index, $event)"
                 >
-                  <div class="flow-index">{{ item.order }}</div>
-                  <div class="flow-copy">
-                    <div class="flow-title">
-                      <span>{{ item.title }}</span>
-                      <span v-if="item.issue" class="flow-error-icon"><SvgIcon name="times" size="1em" /></span>
+                  <div class="node-main compact" @click="openActionConfigFromCard(item.index)">
+                    <div class="node-ico act" :class="item.action.type">
+                      <SvgIcon :name="actionIcon(item.action.type)" size="1em" />
                     </div>
-                    <div v-if="item.issue" class="flow-sub flow-error-text">{{ item.issue.message }}</div>
-                    <div v-else-if="item.sub" class="flow-sub">{{ item.sub }}</div>
+                    <div class="node-body">
+                      <div class="node-title">{{ actionNodeTitle(item.action) }}</div>
+                      <div class="node-sub">{{ actionNodeSub(item.action) }}</div>
+                    </div>
+                    <button class="node-del" type="button" title="移除" draggable="false" @dragstart.stop.prevent @click.stop="removeAction(item.index)">
+                      <SvgIcon name="times" size="1em" />
+                    </button>
                   </div>
                 </div>
-                <div v-if="validationOk" class="flow-ok-text">
-                  <SvgIcon name="check-circle" size="1em" />
-                  当前流程可以保存
+                <div
+                  v-if="actionSortMode && draggingActionIndex !== null"
+                  class="action-drop-zone"
+                  :data-action-drop-index="item.index + 1"
+                  :class="{ active: isActiveDropIndex(item.index + 1) }"
+                >
+                  <span>放到这里</span>
+                </div>
+              </template>
+
+              <div class="node add-node" @click="openActionPicker(form.actions.length)">
+                <div class="node-main">
+                  <div class="node-ico add"><SvgIcon name="plus" size="1em" /></div>
+                  <div class="node-body">
+                    <div class="node-title ph">添加执行动作</div>
+                    <div class="node-sub">按顺序继续串联后续任务</div>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </aside>
-      </div>
 
-      <div class="builder-save-footer">
-        <div class="save-combo">
-          <input v-model="form.name" class="save-name-input" type="text" placeholder="填写联动名称并保存">
-          <AppButton class="save-wide" type="button" variant="primary" :disabled="saving || !canSave" @click="saveRule">
-            <SvgIcon name="save" size="1em" />
-            {{ saving ? '保存中...' : '保存' }}
-          </AppButton>
+          <div class="builder-save-footer">
+            <div class="save-combo">
+              <input v-model="form.name" class="save-name-input" type="text" placeholder="填写联动名称并保存">
+              <AppButton class="save-wide" type="button" variant="primary" :disabled="saving || !canSave" @click="saveRule">
+                <SvgIcon name="save" size="1em" />
+                {{ saving ? '保存中...' : '保存' }}
+              </AppButton>
+            </div>
+          </div>
+        </section>
+      </SplitDialogFrame>
+
+      <div
+        v-if="dragGhost.visible"
+        class="action-drag-ghost"
+        :style="dragGhostStyle"
+      >
+        <div class="node-ico act" :class="dragGhost.type">
+          <SvgIcon :name="actionIcon(dragGhost.type)" size="1em" />
+        </div>
+        <div class="node-body">
+          <div class="node-title">{{ dragGhost.title }}</div>
+          <div class="node-sub">{{ dragGhost.sub }}</div>
         </div>
       </div>
-    </template>
+    </AppModal>
 
     <TimeWheelPicker
       :visible="timePickerVisible"
@@ -442,7 +447,7 @@
             <div class="api-example">
               <div class="api-example-title">调用方式</div>
               <div class="api-example-text">把下面内容填到外部程序的 Webhook / HTTP 通知里。</div>
-              <code>POST http://你的LitePan地址:5211/api/open/automation/events</code>
+              <code>POST http://你的LitePan地址:5211/api/open/v1/automation/events</code>
               <code>Authorization: Bearer lpk_api_xxx</code>
               <pre>{{ externalEventJsonExample }}</pre>
             </div>
@@ -499,6 +504,7 @@
           <div v-if="form.trigger_type === 'interval'" class="cfg-row">
             <label>间隔小时</label>
             <input v-model.number="form.trigger_config.interval_hours" class="ctrl" type="number" min="1" max="8760">
+            <div class="field-tip">24 小时及以内按当天间隔运行，跨日回到首次触发时间；超过 24 小时按填写的小时数连续推进。</div>
           </div>
           </template>
         </div>
@@ -531,7 +537,7 @@
           <template v-else-if="configAction.type === 'strm_scrape'">
             <div class="cfg-row">
               <label>STRM任务</label>
-              <AppSelect v-model="configAction.params.task_id" :options="strmTaskOptions" placeholder="请选择STRM任务" />
+              <AppSelect v-model="configAction.params.task_id" :options="strmScrapeTaskOptions" placeholder="全部STRM任务" />
             </div>
             <div class="cfg-row">
               <label>写入策略</label>
@@ -541,7 +547,7 @@
               <label>联动中断条件</label>
               <AppSelect v-model="configAction.params.failure_policy" :options="strmScrapeFailurePolicyOptions" />
             </div>
-            <div class="field-tip">仅控制单个影片刮削失败时是否继续；配置错误、任务取消或服务异常仍会中断联动。</div>
+            <div class="field-tip">默认对全部 STRM 任务依次执行。仅控制单个影片刮削失败时是否继续；配置错误、任务取消或服务异常仍会中断联动。</div>
           </template>
           <template v-else-if="configAction.type === 'delay'">
             <div class="cfg-row">
@@ -560,19 +566,15 @@
               />
             </div>
             <div class="cfg-row">
-              <label>执行范围</label>
-              <AppSelect v-model="configAction.params.mode" :options="embyRefreshModeOptions" @update:model-value="mode => onEmbyRefreshModeChange(configAction, mode)" />
-            </div>
-            <div v-if="configAction.params.mode === 'library'" class="cfg-row">
               <label>媒体库</label>
               <AppSelect
                 v-model="configAction.params.library_id"
-                :options="embyLibraryOptions"
+                :options="embyLibraryOptionsWithAll"
                 :disabled="embyLibrariesLoading || !configAction.params.emby_id"
-                :placeholder="embyLibrariesLoading ? '正在加载媒体库...' : '请选择媒体库'"
+                :placeholder="embyLibrariesLoading ? '正在加载媒体库...' : (configAction.params.emby_id ? '全部媒体库' : '请先选择 Emby/Jellyfin 配置')"
                 @update:model-value="libraryId => onEmbyLibraryChange(configAction, libraryId)"
               />
-              <div class="field-tip">媒体库列表从 Emby/Jellyfin 实时拉取，仅在配置该动作时按需加载。</div>
+              <div class="field-tip">媒体库列表从 Emby/Jellyfin 实时拉取；默认全部媒体库，也可指定单个。</div>
               <button class="inline-link-btn" type="button" :disabled="embyLibrariesLoading || !configAction.params.emby_id" @click="ensureEmbyLibrariesLoaded(true)">
                 {{ embyLibrariesLoading ? '加载中...' : '刷新媒体库列表' }}
               </button>
@@ -583,12 +585,12 @@
               <label>媒体库</label>
               <AppSelect
                 v-model="configAction.params.library_id"
-                :options="fnosLibraryOptions"
+                :options="fnosLibraryOptionsWithAll"
                 :disabled="fnosLibrariesLoading || !options.fnos_management_ready"
                 :placeholder="fnosLibrariesLoading ? '正在加载媒体库...' : options.fnos_management_ready ? '请选择媒体库' : '请先配置飞牛管理权限'"
                 @update:model-value="libraryId => onFnosLibraryChange(configAction, libraryId)"
               />
-              <div class="field-tip">媒体库列表从飞牛影视实时拉取；管理账号只用于执行这两个动作。</div>
+              <div class="field-tip">媒体库列表从飞牛影视实时拉取；默认全部媒体库，也可指定单个。管理账号只用于执行这些飞牛影视动作。</div>
               <button class="inline-link-btn" type="button" :disabled="fnosLibrariesLoading || !options.fnos_management_ready" @click="ensureFnosLibrariesLoaded(true)">
                 {{ fnosLibrariesLoading ? '加载中...' : '刷新媒体库列表' }}
               </button>
@@ -635,6 +637,7 @@ import {
 } from 'vue'
 import AppButton from '@/components/base/AppButton.vue'
 import AppBadge from '@/components/base/AppBadge.vue'
+import AppModal from '@/components/base/AppModal.vue'
 import AppPlainModal from '@/components/base/AppPlainModal.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
 import FolderPickerModal from '@/components/file/FolderPickerModal.vue'
@@ -643,6 +646,7 @@ import AdminRowActions from '@/components/admin/AdminRowActions.vue'
 import AdminRunStatusCell from '@/components/admin/AdminRunStatusCell.vue'
 import AdminTableActionBtn from '@/components/admin/AdminTableActionBtn.vue'
 import AutomationAdvancedSchedule from '@/components/admin/AutomationAdvancedSchedule.vue'
+import SplitDialogFrame from '@/components/admin/SplitDialogFrame.vue'
 import TimeWheelPicker from '../base/TimeWheelPicker.vue'
 import { confirm } from '../../composables/useConfirm'
 import { findDustTarget, useDustRemoval } from '../../composables/useDustRemoval'
@@ -671,7 +675,7 @@ import SvgIcon from "@/components/icons/SvgIcon.vue";
 
 const viewMode = ref('list')
 const openingBuilder = ref(false)
-const canOpenBuilder = computed(() => viewMode.value === 'list' && !openingBuilder.value)
+const canOpenBuilder = computed(() => !openingBuilder.value)
 const loading = ref(false)
 const saving = ref(false)
 const editingRule = ref(null)
@@ -689,6 +693,7 @@ const embyLibraries = ref([])
 const embyLibrariesLoading = ref(false)
 const embyLibrariesLoaded = ref(false)
 const embyLibrariesConfigID = ref('')
+let embyLibrariesRequestSeq = 0
 const fnosLibraries = ref([])
 const fnosLibrariesLoading = ref(false)
 const fnosLibrariesLoaded = ref(false)
@@ -705,7 +710,7 @@ const configActionIndex = ref(-1)
 const actionInsertIndex = ref(0)
 const pendingConfigAction = ref(null)
 const pendingConfigInsertIndex = ref(-1)
-const linkedSortMode = ref(false)
+const actionSortMode = ref(false)
 const draggingActionIndex = ref(null)
 const actionDropIndex = ref(null)
 const suppressActionClick = ref(false)
@@ -719,12 +724,15 @@ const dragGhost = reactive({
   width: 0
 })
 
-const normalizeEmbyActionParams = params => ({
-  emby_id: String(params.emby_id || defaultEmbyConfig()?.id || ''),
-  mode: params.mode === 'library' ? 'library' : 'global',
-  library_id: String(params.library_id || ''),
-  library_name: String(params.library_name || '')
-})
+const normalizeEmbyActionParams = params => {
+  const libraryId = String(params.library_id || '').trim()
+  return {
+    emby_id: String(params.emby_id || defaultEmbyConfig()?.id || ''),
+    mode: libraryId ? 'library' : 'global',
+    library_id: libraryId,
+    library_name: libraryId ? String(params.library_name || '') : ''
+  }
+}
 
 const canApplyEmbyAction = action => Boolean(findEmbyConfig(action?.params?.emby_id)?.emby_url) && (
   action?.params?.mode !== 'library' || Boolean(String(action?.params?.library_id || '').trim())
@@ -764,7 +772,8 @@ const triggerGroups = [
     items: [
       { value: 'external_event', label: '第三方通知', icon: 'plug', desc: '外部程序调用 Webhook 接口时触发' },
       { value: 'offline_download', label: '离线下载完成', icon: 'cloud-arrow-down', desc: '指定目录或其子目录中的离线任务完成后触发' },
-      { value: 'organize_completed', label: '整理完成', icon: 'folder-tree', desc: '手动完成指定整理任务且结果达标后触发' }
+      { value: 'organize_completed', label: '整理完成', icon: 'folder-tree', desc: '手动完成指定整理任务且结果达标后触发' },
+      { value: 'strm_updated', label: 'STRM 更新', icon: 'rotate', desc: '任意 STRM 任务完成且有新增或更新时触发' }
     ]
   }
 ]
@@ -814,15 +823,15 @@ const ACTION_DEFINITIONS = {
     label: '生成本地STRM元数据',
     optionLabel: '生成本地STRM元数据',
     icon: 'images',
-    desc: '对该 STRM 任务执行本地元数据刮削',
+    desc: '对 STRM 任务执行本地元数据刮削；默认全部 STRM 任务',
     normalize: params => ({
-      task_id: params.task_id ? Number(params.task_id) : '',
+      task_id: params.task_id ? Number(params.task_id) : 0,
       write_mode: params.write_mode === 'overwrite' ? 'overwrite' : 'missing_only',
       failure_policy: ['any_failed', 'never'].includes(params.failure_policy) ? params.failure_policy : 'all_failed'
     }),
-    canApply: action => Number(action.params.task_id || 0) > 0,
-    nodeTitle: action => `刮削「${findTaskLabel('strm', action.params.task_id)}」`,
-    previewTitle: action => `生成本地STRM元数据[${findTaskLabel('strm', action.params.task_id)}]`
+    canApply: () => true,
+    nodeTitle: action => `刮削「${Number(action.params.task_id) > 0 ? findTaskLabel('strm', action.params.task_id) : '全部STRM任务'}」`,
+    previewTitle: action => `生成本地STRM元数据[${Number(action.params.task_id) > 0 ? findTaskLabel('strm', action.params.task_id) : '全部STRM任务'}]`
   },
   delay: {
     group: 'flow',
@@ -842,8 +851,8 @@ const ACTION_DEFINITIONS = {
     icon: 'server',
     desc: '通知 Emby/Jellyfin 扫描全部媒体库，或只扫描指定媒体库',
     ...embyScopedActionDefinition,
-    nodeTitle: action => `Emby/JF ${embyRefreshModeLabel(action)}「${embyRefreshTargetLabel(action)}」`,
-    previewTitle: action => `Emby/JF ${embyRefreshModeLabel(action)}[${embyRefreshTargetLabel(action)}]`
+    nodeTitle: action => `Emby/JF 扫库「${embyRefreshTargetLabel(action)}」`,
+    previewTitle: action => `Emby/JF 扫库[${embyRefreshTargetLabel(action)}]`
   },
   emby_complete_media_info: {
     group: 'media',
@@ -860,9 +869,12 @@ const ACTION_DEFINITIONS = {
     label: '飞牛影视扫库',
     optionLabel: '飞牛影视扫库',
     icon: 'server',
-    desc: '通知飞牛影视扫描指定媒体库，让新增影片入库',
-    normalize: params => ({ library_id: String(params.library_id || ''), library_name: String(params.library_name || '') }),
-    canApply: action => Boolean(options.value.fnos_management_ready && String(action.params.library_id || '').trim()),
+    desc: '通知飞牛影视扫描媒体库，让新增影片入库（默认全部）',
+    normalize: params => {
+      const libraryId = String(params.library_id || '').trim()
+      return { library_id: libraryId, library_name: libraryId ? String(params.library_name || '') : '全部媒体库' }
+    },
+    canApply: () => Boolean(options.value.fnos_management_ready),
     nodeTitle: action => `飞牛影视扫库「${action.params.library_name || '未选择'}」`,
     previewTitle: action => `飞牛影视扫库[${action.params.library_name || '未选择'}]`
   },
@@ -871,15 +883,32 @@ const ACTION_DEFINITIONS = {
     label: '飞牛影视刷新元数据',
     optionLabel: '飞牛影视刷新元数据',
     icon: 'rotate',
-    desc: '通知飞牛影视刷新指定媒体库的元数据',
+    desc: '通知飞牛影视刷新媒体库的元数据（默认全部）',
     normalize: params => ({
-      library_id: String(params.library_id || ''),
-      library_name: String(params.library_name || ''),
+      library_id: String(params.library_id || '').trim(),
+      library_name: String(params.library_id || '').trim() ? String(params.library_name || '') : '全部媒体库',
       refresh_mode: Number(params.refresh_mode) === 0 ? 0 : 1
     }),
-    canApply: action => Boolean(options.value.fnos_management_ready && String(action.params.library_id || '').trim()),
+    canApply: () => Boolean(options.value.fnos_management_ready),
     nodeTitle: action => `飞牛影视刷新元数据「${action.params.library_name || '未选择'}」`,
     previewTitle: action => `飞牛影视刷新元数据[${action.params.library_name || '未选择'}]`
+  },
+  fnos_complete_media_info: {
+    group: 'media',
+    label: '飞牛影视补媒体信息',
+    optionLabel: '飞牛影视补媒体信息',
+    icon: 'circle-info',
+    desc: '检查飞牛影视媒体库中缺少媒体流的电影/剧集（默认全部），调用播放探测补齐信息',
+    normalize: params => {
+      const libraryId = String(params.library_id || '').trim()
+      return {
+        library_id: libraryId,
+        library_name: libraryId ? String(params.library_name || '') : '全部媒体库'
+      }
+    },
+    canApply: () => Boolean(options.value.fnos_management_ready),
+    nodeTitle: action => `飞牛影视补媒体信息「${action.params.library_name || '未选择'}」`,
+    previewTitle: action => `飞牛影视补媒体信息[${action.params.library_name || '未选择'}]`
   }
 }
 
@@ -941,6 +970,10 @@ const strmTaskOptions = computed(() => options.value.strm_tasks.map(task => ({
   value: Number(task.id),
   label: `${task.name || task.id}${task.branch_check_enabled ? '（分支）' : ''}`
 })))
+const strmScrapeTaskOptions = computed(() => [
+  { value: 0, label: '全部STRM任务' },
+  ...strmTaskOptions.value
+])
 
 const strmScrapeWriteModeOptions = [
   { value: 'missing_only', label: '仅补缺（推荐）' },
@@ -951,11 +984,6 @@ const strmScrapeFailurePolicyOptions = [
   { value: 'all_failed', label: '全部失败才中断（默认，推荐）' },
   { value: 'any_failed', label: '任一失败即中断' },
   { value: 'never', label: '失败也继续' }
-]
-
-const embyRefreshModeOptions = [
-  { value: 'global', label: '全局媒体库扫描' },
-  { value: 'library', label: '指定媒体库扫描' }
 ]
 
 const fnosRefreshModeOptions = [
@@ -972,18 +1000,26 @@ const embyLibraryOptions = computed(() => embyLibraries.value.map(item => ({
   value: item.id,
   label: item.name
 })))
+const embyLibraryOptionsWithAll = computed(() => [
+  { value: '', label: '全部媒体库' },
+  ...embyLibraryOptions.value
+])
 const fnosLibraryOptions = computed(() => fnosLibraries.value.map(item => ({ value: item.id, label: item.name })))
+const fnosLibraryOptionsWithAll = computed(() => [
+  { value: '', label: '全部媒体库' },
+  ...fnosLibraryOptions.value
+])
 
-const linkedActionItems = computed(() => (
+const sortableActionItems = computed(() => (
   form.actions
     .map((action, index) => ({ action, index }))
-    .filter(item => item.index > 0 && item.action)
+    .filter(item => item.action)
 ))
 
-const visibleLinkedActionItems = computed(() => (
+const visibleSortableActionItems = computed(() => (
   draggingActionIndex.value === null
-    ? linkedActionItems.value
-    : linkedActionItems.value.filter(item => item.index !== draggingActionIndex.value)
+    ? sortableActionItems.value
+    : sortableActionItems.value.filter(item => item.index !== draggingActionIndex.value)
 ))
 
 const isActiveDropIndex = (index) => {
@@ -1028,6 +1064,7 @@ const triggerNodeTitle = computed(() => {
       ? `整理完成：${findTaskLabel('organize', form.trigger_config.task_id)}`
       : '整理完成'
   }
+  if (form.trigger_type === 'strm_updated') return 'STRM 更新'
   return form.trigger_config.time ? `每天 ${form.trigger_config.time}` : '每天定时'
 })
 
@@ -1044,6 +1081,8 @@ const triggerNodeSub = computed(() => (
     ? '任务目标位于所选目录或其子目录时触发'
     : form.trigger_type === 'organize_completed'
     ? `允许异常比例 ${form.trigger_config.max_risk_percent}%`
+    : form.trigger_type === 'strm_updated'
+    ? '任意 STRM 任务有新增或更新时触发'
     : '每天到点自动启动联动'
 ))
 
@@ -1096,6 +1135,7 @@ const triggerReady = computed(() => {
     return organizeTaskOptions.value.some(task => task.value === task_id) &&
       Number.isInteger(max_risk_percent) && max_risk_percent >= 0 && max_risk_percent <= 100
   }
+  if (form.trigger_type === 'strm_updated') return true
   return false
 })
 const primaryActionReady = computed(() => Boolean(form.actions[0]))
@@ -1130,6 +1170,9 @@ const configTitle = computed(() => {
 const issueForAction = (actionIndex) => (
   validationIssues.value.find(issue => Number(issue.action_index) === Number(actionIndex)) || null
 )
+const triggerPreviewKind = computed(() => (
+  triggerGroups.find(group => group.items.some(item => item.value === form.trigger_type))?.name || ''
+))
 const flowPreviewItems = computed(() => {
   const items = []
   if (form.trigger_type) {
@@ -1137,19 +1180,22 @@ const flowPreviewItems = computed(() => {
       type: 'trigger',
       order: 1,
       title: triggerNodeTitle.value,
-      sub: triggerReady.value ? '触发联动' : '等待设置时间'
+      meta: triggerReady.value ? triggerPreviewKind.value : '等待设置时间',
+      condition: '',
+      issue: null
     })
   }
-  if (!form.actions[0] && linkedActionItems.value.length > 0) {
+  if (!form.actions[0] && sortableActionItems.value.length > 0) {
     items.push({
       type: 'action',
       actionIndex: 0,
       order: items.length + 1,
       title: '请选择要执行的任务',
-      sub: '',
+      meta: '',
+      condition: '',
       issue: {
         level: 'error',
-        message: '缺少“就执行”动作，保存前需要重新选择一个任务'
+        message: '缺少执行动作，保存前需要重新选择一个任务'
       }
     })
   }
@@ -1159,8 +1205,9 @@ const flowPreviewItems = computed(() => {
       type: 'action',
       actionIndex: index,
       order: items.length + 1,
-      title: previewActionTitle(action),
-      sub: index === 0 ? '就执行' : conditionLabel(action.condition, index),
+      title: actionLabel(action),
+      meta: previewActionMeta(action),
+      condition: conditionLabel(action.condition, index),
       issue: issueForAction(index)
     })
   })
@@ -1214,6 +1261,7 @@ const resetForm = () => {
   form.trigger_config = normalizeAutomationTriggerConfig()
   form.status = 'running'
   form.actions = []
+  embyLibrariesRequestSeq += 1
   embyLibraries.value = []
   embyLibrariesLoading.value = false
   embyLibrariesLoaded.value = false
@@ -1222,10 +1270,12 @@ const resetForm = () => {
   fnosLibrariesLoaded.value = false
   validationIssues.value = []
   validationOk.value = false
+  actionSortMode.value = false
+  cancelActionPointerDrag()
 }
 
 const openBuilder = async (rule = null) => {
-  if (!canOpenBuilder.value) return
+  if (viewMode.value === 'builder' || openingBuilder.value) return
   openingBuilder.value = true
   try {
     await loadOptionsOnly()
@@ -1337,6 +1387,8 @@ const closeConfig = () => {
   // 触发器配置未确认就关闭：还原到打开前的状态（commitTrigger 后 snapshot 已清空，此处为安全兜底）
   if (configMode.value === 'trigger') restoreTrigger()
   configVisible.value = false
+  embyLibrariesRequestSeq += 1
+  embyLibrariesLoading.value = false
   configActionIndex.value = -1
   pendingConfigAction.value = null
   pendingConfigInsertIndex.value = -1
@@ -1349,16 +1401,16 @@ const chooseTrigger = (type) => {
     openTimePicker()
     return
   }
+  if (type === 'strm_updated') {
+    commitTrigger()
+    scheduleValidation()
+    return
+  }
   openConfig('trigger')
 }
 
 const insertActionAt = (action, index) => {
-  if (index === 0 && !form.actions[0]) {
-    if (form.actions.length === 0) form.actions.push(action)
-    else form.actions[0] = action
-    return
-  }
-  form.actions.splice(Math.max(1, index), 0, action)
+  form.actions.splice(Math.max(0, index), 0, action)
 }
 
 const chooseAction = (type) => {
@@ -1381,14 +1433,13 @@ const openActionConfigFromCard = (index) => {
   openConfig('action', index)
 }
 
-const toggleLinkedSortMode = () => {
-  linkedSortMode.value = !linkedSortMode.value
-  if (!linkedSortMode.value) cancelActionPointerDrag()
+const toggleActionSortMode = () => {
+  actionSortMode.value = !actionSortMode.value
+  if (!actionSortMode.value) cancelActionPointerDrag()
 }
 
 const startActionPointerDrag = (index, event) => {
-  if (!linkedSortMode.value) return
-  if (index <= 0) return
+  if (!actionSortMode.value || sortableActionItems.value.length <= 1) return
   if (event.pointerType === 'mouse' && event.button !== 0) return
   if (event.target?.closest?.('button, input, textarea, select, .node-del')) return
   const action = form.actions[index]
@@ -1454,13 +1505,12 @@ const handleActionPointerMove = (event) => {
 const updateActionDropFromPoint = (clientX, clientY) => {
   const dropEl = document.elementFromPoint(clientX, clientY)?.closest?.('[data-action-drop-index]')
   if (dropEl?.dataset?.actionDropIndex !== undefined) {
-    actionDropIndex.value = Math.max(1, Math.min(Number(dropEl.dataset.actionDropIndex) || 1, form.actions.length))
+    actionDropIndex.value = Math.max(0, Math.min(Number(dropEl.dataset.actionDropIndex) || 0, form.actions.length))
     return
   }
 
-  const actionEls = Array.from(document.querySelectorAll('.automation-page [data-action-index]'))
-    .filter(el => Number(el.dataset.actionIndex) > 0)
-  let target = Math.max(1, form.actions.length)
+  const actionEls = Array.from(document.querySelectorAll('.automation-builder-frame [data-action-index]'))
+  let target = form.actions.length
   for (const el of actionEls) {
     const rect = el.getBoundingClientRect()
     const index = Number(el.dataset.actionIndex)
@@ -1469,17 +1519,13 @@ const updateActionDropFromPoint = (clientX, clientY) => {
       break
     }
   }
-  actionDropIndex.value = Math.max(1, Math.min(target, form.actions.length))
+  actionDropIndex.value = Math.max(0, Math.min(target, form.actions.length))
 }
 
 const dropActionAt = (insertIndex) => {
   if (draggingActionIndex.value === null) return
   const fromIndex = draggingActionIndex.value
-  if (fromIndex <= 0) {
-    endActionDrag()
-    return
-  }
-  const targetIndex = Math.max(1, Math.min(Number(insertIndex) || 1, form.actions.length))
+  const targetIndex = Math.max(0, Math.min(Number(insertIndex) || 0, form.actions.length))
   if (targetIndex === fromIndex || targetIndex === fromIndex + 1) {
     endActionDrag()
     return
@@ -1567,7 +1613,10 @@ const confirmTimePicker = (payload) => {
   }
   timePickerVisible.value = false
   // 每天定时是直接经时间选择器确认的（无配置弹窗），此处即提交
-  if (!configVisible.value) commitTrigger()
+  if (!configVisible.value) {
+    commitTrigger()
+    scheduleValidation()
+  }
 }
 
 // 取消时间选择：若是“每天定时”的直接选择（未经配置弹窗），放弃则还原触发器
@@ -1607,8 +1656,10 @@ const onStrmTaskChange = (action, taskId) => {
   ensureStrmRunMode(action)
 }
 
-const findEmbyLibraryName = (libraryId) => (
-  embyLibraries.value.find(item => String(item.id) === String(libraryId))?.name || ''
+const findEmbyLibraryName = (libraryId, embyId) => (
+  String(embyId || '') === embyLibrariesConfigID.value
+    ? embyLibraries.value.find(item => String(item.id) === String(libraryId))?.name || ''
+    : ''
 )
 
 const defaultEmbyConfig = () => (
@@ -1624,33 +1675,48 @@ const isEmbyScopedAction = action => ['emby_refresh', 'emby_complete_media_info'
 const normalizeEmbyScopedAction = (action) => {
   if (!isEmbyScopedAction(action)) return
   if (!findEmbyConfig(action.params.emby_id)) action.params.emby_id = defaultEmbyConfig()?.id || ''
-  action.params.mode = action.params.mode === 'library' ? 'library' : 'global'
-  if (action.params.mode !== 'library') {
+  action.params.library_id = String(action.params.library_id || '').trim()
+  action.params.mode = action.params.library_id ? 'library' : 'global'
+  if (!action.params.library_id) {
     action.params.library_id = ''
     action.params.library_name = ''
     return
   }
-  action.params.library_id = String(action.params.library_id || '').trim()
-  action.params.library_name = findEmbyLibraryName(action.params.library_id) || String(action.params.library_name || '').trim()
+  action.params.library_name = findEmbyLibraryName(action.params.library_id, action.params.emby_id) || String(action.params.library_name || '').trim()
 }
 
 const ensureEmbyLibrariesLoaded = async (force = false) => {
   const action = configAction.value
   const embyId = String(action?.params?.emby_id || '').trim()
+  if (embyLibrariesConfigID.value !== embyId) {
+    // 另一个动作/配置留下的库列表不能继续给当前动作选择；同时作废仍在返回的旧请求。
+    embyLibrariesRequestSeq += 1
+    embyLibrariesLoading.value = false
+    embyLibraries.value = []
+    embyLibrariesLoaded.value = false
+    embyLibrariesConfigID.value = ''
+  }
   if (!findEmbyConfig(embyId)?.emby_url) return
-  if (embyLibrariesLoading.value) return
   if (embyLibrariesLoaded.value && embyLibrariesConfigID.value === embyId && !force) return
+  const requestSeq = ++embyLibrariesRequestSeq
   embyLibrariesLoading.value = true
   try {
-    embyLibraries.value = await fetchEmbyLibraries(embyId)
+    const libraries = await fetchEmbyLibraries(embyId)
+    if (requestSeq !== embyLibrariesRequestSeq) return
+    if (!isEmbyScopedAction(configAction.value) || String(configAction.value?.params?.emby_id || '').trim() !== embyId) return
+    embyLibraries.value = libraries
     embyLibrariesLoaded.value = true
     embyLibrariesConfigID.value = embyId
   } catch (error) {
+    if (requestSeq !== embyLibrariesRequestSeq) return
+    embyLibraries.value = []
+    embyLibrariesLoaded.value = false
+    embyLibrariesConfigID.value = ''
     if (force || !embyLibrariesLoaded.value) {
       toast.error('加载 Emby/Jellyfin 媒体库失败: ' + getApiErrorMessage(error, '请检查 Emby/Jellyfin 配置'))
     }
   } finally {
-    embyLibrariesLoading.value = false
+    if (requestSeq === embyLibrariesRequestSeq) embyLibrariesLoading.value = false
   }
 }
 
@@ -1659,30 +1725,23 @@ const onEmbyConfigChange = (action, embyId) => {
   action.params.emby_id = String(embyId || '')
   action.params.library_id = ''
   action.params.library_name = ''
+  action.params.mode = 'global'
+  embyLibrariesRequestSeq += 1
+  embyLibrariesLoading.value = false
   embyLibraries.value = []
   embyLibrariesLoaded.value = false
   embyLibrariesConfigID.value = ''
-  if (action.params.mode === 'library') void ensureEmbyLibrariesLoaded()
-}
-
-const onEmbyRefreshModeChange = (action, mode) => {
-  if (!isEmbyScopedAction(action)) return
-  action.params.mode = mode === 'library' ? 'library' : 'global'
-  if (action.params.mode === 'library') {
-    void ensureEmbyLibrariesLoaded()
-  } else {
-    action.params.library_id = ''
-    action.params.library_name = ''
-  }
+  void ensureEmbyLibrariesLoaded()
 }
 
 const onEmbyLibraryChange = (action, libraryId) => {
   if (!isEmbyScopedAction(action)) return
-  action.params.library_id = String(libraryId || '')
-  action.params.library_name = findEmbyLibraryName(action.params.library_id)
+  action.params.library_id = String(libraryId || '').trim()
+  action.params.mode = action.params.library_id ? 'library' : 'global'
+  action.params.library_name = findEmbyLibraryName(action.params.library_id, action.params.emby_id)
 }
 
-const isFnosAction = action => ['fnos_scan', 'fnos_refresh_metadata'].includes(action?.type)
+const isFnosAction = action => ['fnos_scan', 'fnos_refresh_metadata', 'fnos_complete_media_info'].includes(action?.type)
 
 const ensureFnosLibrariesLoaded = async (force = false) => {
   if (!options.value.fnos_management_ready || fnosLibrariesLoading.value || (fnosLibrariesLoaded.value && !force)) return
@@ -1700,6 +1759,10 @@ const ensureFnosLibrariesLoaded = async (force = false) => {
 const onFnosLibraryChange = (action, libraryId) => {
   if (!isFnosAction(action)) return
   action.params.library_id = String(libraryId || '')
+  if (!action.params.library_id) {
+    action.params.library_name = '全部媒体库'
+    return
+  }
   action.params.library_name = fnosLibraries.value.find(item => String(item.id) === action.params.library_id)?.name || String(action.params.library_name || '')
 }
 
@@ -1722,13 +1785,9 @@ const createAction = (type) => ({
 })
 
 const removeAction = (index) => {
-  if (index === 0 && form.actions.length > 1) {
-    form.actions[0] = null
-  } else {
-    form.actions.splice(index, 1)
-  }
-  if (linkedActionItems.value.length <= 1) {
-    linkedSortMode.value = false
+  form.actions.splice(index, 1)
+  if (sortableActionItems.value.length <= 1) {
+    actionSortMode.value = false
   }
   normalizeActionConditions()
   scheduleValidation()
@@ -1774,7 +1833,7 @@ const runRealtimeValidation = async () => {
   const seq = ++validationSeq
   try {
     const payload = buildPayload()
-    const response = await validateAutomationRule(payload.actions)
+    const response = await validateAutomationRule(payload.actions, payload.trigger_type, payload.trigger_config)
     if (seq !== validationSeq) return
     applyValidationResult(response)
   } catch (error) {
@@ -1799,13 +1858,13 @@ const saveRule = async () => {
     return
   }
   if (!form.actions[0]) {
-    toast.warning('请先选择“就执行”的任务')
+    toast.warning('请先选择执行动作')
     return
   }
   saving.value = true
   try {
     const payload = buildPayload()
-    const validateRes = await validateAutomationRule(payload.actions)
+    const validateRes = await validateAutomationRule(payload.actions, payload.trigger_type, payload.trigger_config)
     applyValidationResult(validateRes)
     if (validateRes?.ok === false) {
       toast.error('当前联动不可保存，请检查联动条件')
@@ -1878,17 +1937,14 @@ const embyDisplayLabel = (action) => {
   return config?.name || '未选择 Emby/Jellyfin'
 }
 
-const embyRefreshModeLabel = (action) => (
-  action?.params?.mode === 'library' ? '指定媒体库扫描' : '全局媒体库扫描'
-)
-
 const embyRefreshTargetLabel = (action) => {
   const embyName = embyDisplayLabel(action)
-  if (action?.params?.mode === 'library') {
-    const libraryName = findEmbyLibraryName(action?.params?.library_id) || String(action?.params?.library_name || '').trim() || '未选择媒体库'
+  const libraryId = String(action?.params?.library_id || '').trim()
+  if (libraryId) {
+    const libraryName = findEmbyLibraryName(libraryId, action?.params?.emby_id) || String(action?.params?.library_name || '').trim() || '未选择媒体库'
     return `${embyName} · ${libraryName}`
   }
-  return embyName
+  return `${embyName} · 全部媒体库`
 }
 
 const findTaskLabel = (type, id) => {
@@ -1918,6 +1974,7 @@ const triggerLabel = (rule) => {
   if (rule.trigger_type === 'organize_completed') {
     return `整理完成：${findTaskLabel('organize', config.task_id)}`
   }
+  if (rule.trigger_type === 'strm_updated') return 'STRM 更新'
   return `每天 ${config.time || '00:00'}`
 }
 
@@ -1943,7 +2000,22 @@ const formatDelay = (seconds) => {
   return `${value}秒`
 }
 
-const previewActionTitle = action => actionDefinition(action.type).previewTitle(action)
+const previewActionMeta = (action) => {
+  const params = action.params || {}
+  if (action.type === 'organize') return findTaskLabel('organize', params.task_id)
+  if (action.type === 'strm') return findTaskLabel('strm', params.task_id)
+  if (action.type === 'strm_scrape') {
+    const task = Number(params.task_id) > 0 ? findTaskLabel('strm', params.task_id) : '全部STRM任务'
+    return `${task} · ${params.write_mode === 'overwrite' ? '覆盖已有' : '仅补缺'}`
+  }
+  if (action.type === 'delay') return `等待 ${formatDelay(params.seconds)}`
+  if (action.type === 'emby_refresh' || action.type === 'emby_complete_media_info') return embyRefreshTargetLabel(action)
+  if (action.type === 'fnos_scan' || action.type === 'fnos_refresh_metadata' || action.type === 'fnos_complete_media_info') {
+    return params.library_name || '未选择'
+  }
+  if (action.type === 'cache_clear') return '清理目录缓存'
+  return ''
+}
 
 const conditionLabel = (condition, index) => {
   if (index === 0) return '触发后立即'
@@ -2059,6 +2131,7 @@ const runSourceLabel = (source) => {
   if (source === 'external_event' || source === 'webhook') return '第三方'
   if (source === 'offline_download') return '离线下载'
   if (source === 'organize_completed') return '整理完成'
+  if (source === 'strm_updated') return 'STRM 更新'
   return '定时'
 }
 
@@ -2196,7 +2269,9 @@ defineExpose({
   user-select: none;
 }
 
-.automation-page {
+.automation-page,
+.automation-builder-frame,
+.automation-drag-ghost {
   --panel: var(--surface);
   --soft: var(--surface-sunken);
   --line: var(--border);
@@ -2766,11 +2841,221 @@ defineExpose({
   text-align: center !important;
 }
 
-.builder-grid {
+.flow-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 22px 19px 18px;
+  background: var(--admin-sidebar-bg);
+  color: #fff;
+}
+
+.flow-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.flow-rail-title {
+  margin: 0;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.flow-rail-count {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.flow-rail-steps {
+  position: relative;
+  flex: 1 1 auto;
+  margin: 18px -4px 0;
+  padding: 0 4px 2px;
+}
+
+.flow-rail-item {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 18px;
-  align-items: start;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 16px;
+}
+
+.flow-rail-item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 10.5px;
+  top: 25px;
+  bottom: 3px;
+  width: 1px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.flow-rail-item:last-child {
+  padding-bottom: 0;
+}
+
+.flow-rail-dot {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.flow-rail-dot .lp-svg-icon {
+  font-size: 12px;
+}
+
+.flow-rail-item.trigger .flow-rail-dot {
+  border-color: rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 11px;
+}
+
+.flow-rail-copy {
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.flow-rail-item-title {
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.flow-rail-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
+  margin-top: 3px;
+}
+
+.flow-rail-meta {
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.flow-rail-condition {
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.flow-rail-condition::before {
+  content: "·";
+  margin-right: 4px;
+  opacity: 0.7;
+}
+
+.flow-rail-error {
+  margin-top: 4px;
+  color: #ffe1e1;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.flow-rail-item.error .flow-rail-dot {
+  border-color: rgba(255, 255, 255, 0.38);
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.flow-rail-empty {
+  margin: 18px 0 0;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.flow-rail-status {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 17px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.flow-rail-status .lp-svg-icon {
+  font-size: 14px;
+}
+
+.flow-rail-status.ok {
+  color: #b9f7dc;
+}
+
+.flow-rail-status.error {
+  color: #ffe1e1;
+}
+
+.flow-rail-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.builder-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
+
+.builder-editor-head {
+  flex: none;
+  padding: 16px 60px 12px 26px;
+  border-bottom: 1px solid var(--line);
+}
+
+.builder-editor-kicker {
+  margin-bottom: 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.builder-editor-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.builder-editor-body {
+  flex: 1 1 auto;
+  padding: 4px 26px 16px;
 }
 
 .sec-title {
@@ -2791,12 +3076,11 @@ defineExpose({
   margin-top: 20px;
 }
 
-.linked-title {
+.action-title-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 22px;
 }
 
 .sort-mode-btn {
@@ -3062,41 +3346,12 @@ defineExpose({
   background: color-mix(in srgb, var(--panel) 72%, transparent);
 }
 
-.rail {
-  position: sticky;
-  top: 18px;
-  display: grid;
-}
-
-.rail-back {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--panel) 72%, transparent);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 850;
-  cursor: pointer;
-  box-shadow: 0 8px 18px rgba(31, 42, 61, 0.05);
-  transition: all 0.18s ease;
-}
-
-.rail-back:hover {
-  border-color: var(--line2);
-  color: var(--blue);
-  transform: translateY(-1px);
-  box-shadow: 0 10px 20px rgba(47, 125, 243, 0.09);
-}
-
 .builder-save-footer {
   display: flex;
   justify-content: center;
-  margin-top: 28px;
-  padding: 8px 0 24px;
+  flex: none;
+  margin-top: 0;
+  padding: 8px 24px 16px;
 }
 
 .save-combo {
@@ -3133,186 +3388,6 @@ defineExpose({
   height: 48px;
   border-radius: 0;
   box-shadow: none;
-}
-
-.card {
-  overflow: hidden;
-  border-color: var(--line);
-  box-shadow: 0 12px 28px rgba(31, 42, 61, 0.07);
-}
-
-.flow-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--soft);
-}
-
-.card .ch {
-  font-size: 14px;
-  font-weight: 800;
-}
-
-.card .cb {
-  padding: 16px;
-}
-
-.flow-preview {
-  display: grid;
-  gap: 0;
-  padding: 10px 0 8px;
-}
-
-.flow-preview-item {
-  position: relative;
-  display: grid;
-  grid-template-columns: 42px 1fr;
-  gap: 16px;
-  min-height: 76px;
-}
-
-.flow-preview-item:not(:last-child) {
-  padding-bottom: 22px;
-}
-
-.flow-preview-item::before,
-.flow-preview-item::after {
-  content: "";
-  position: absolute;
-  left: 19px;
-  width: 2px;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(180deg, rgba(16, 185, 129, 0.32), rgba(148, 163, 184, 0.26));
-}
-
-.flow-preview-item::before {
-  top: 0;
-  height: 8px;
-}
-
-.flow-preview-item::after {
-  top: 48px;
-  bottom: 8px;
-}
-
-.flow-preview-item:first-child::before,
-.flow-preview-item:last-child::after {
-  display: none;
-}
-
-.flow-index {
-  position: relative;
-  z-index: 1;
-  display: inline-grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #22c55e, #10b981);
-  color: #fff;
-  font-size: 15px;
-  font-weight: 900;
-  box-shadow: 0 14px 28px rgba(16, 185, 129, 0.22);
-}
-
-.flow-preview-item.trigger .flow-index {
-  background: linear-gradient(135deg, #3b82f6, #06b6d4);
-  box-shadow: 0 14px 28px rgba(59, 130, 246, 0.22);
-}
-
-.flow-preview-item.error .flow-index {
-  background: linear-gradient(135deg, #ef4444, #f97316);
-  box-shadow: 0 14px 30px rgba(239, 68, 68, 0.24);
-  animation: flow-error-pulse 1.35s ease-in-out infinite;
-}
-
-.flow-preview-item.error .flow-copy {
-  animation: flow-error-nudge 1.35s ease-in-out infinite;
-}
-
-.flow-copy {
-  min-width: 0;
-  padding: 6px 0 0;
-}
-
-.flow-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 850;
-  line-height: 1.35;
-  word-break: break-word;
-}
-
-.flow-sub {
-  margin-top: 6px;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.35;
-}
-
-.flow-error-icon {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 20px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: #fee2e2;
-  color: #dc2626;
-  font-size: 11px;
-  animation: flow-error-icon-pop 1.35s ease-in-out infinite;
-}
-
-.flow-error-text {
-  color: #dc2626;
-  font-size: 12.5px;
-  font-weight: 700;
-  line-height: 1.4;
-}
-
-.flow-ok-text {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 8px;
-  color: #059669;
-  font-size: 12px;
-  font-weight: 800;
-}
-
-@keyframes flow-error-pulse {
-  0%, 100% {
-    transform: scale(1);
-    box-shadow: 0 14px 30px rgba(239, 68, 68, 0.24);
-  }
-  50% {
-    transform: scale(1.06);
-    box-shadow: 0 18px 38px rgba(239, 68, 68, 0.34);
-  }
-}
-
-@keyframes flow-error-nudge {
-  0%, 100% {
-    transform: translateX(0);
-  }
-  45% {
-    transform: translateX(2px);
-  }
-}
-
-@keyframes flow-error-icon-pop {
-  0%, 100% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.12);
-  }
 }
 
 .automation-scope {
@@ -3604,17 +3679,11 @@ defineExpose({
   word-break: break-all;
 }
 
-@media (max-width: 1120px) {
-  .builder-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .rail {
-    position: static;
-  }
-}
-
 @media (max-width: 768px) {
+  .automation-builder-frame {
+    max-height: none !important;
+  }
+
   .automation-table {
     min-width: 0;
   }

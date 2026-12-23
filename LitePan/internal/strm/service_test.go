@@ -50,9 +50,13 @@ func TestPauseRunningTaskPersistsBeforeCancel(t *testing.T) {
 				t.Fatal("未取消执行")
 			}
 			// 模拟取消后的收尾，不能把暂停状态覆盖回正常。
-			if err := s.finalizeScanPersist(id, scanPatchAfterRun(context.Canceled, ScanResult{})); err != nil {
+			if _, err := s.finalizeScanPersist(id, scanPatchAfterRun(context.Canceled, ScanResult{})); err != nil {
 				t.Fatal(err)
 			}
+			// 模拟扫描协程真正退出时的 defer 清理；取消信号本身不应提前释放账号锁。
+			s.mu.Lock()
+			s.clearTaskRunState(id, aid)
+			s.mu.Unlock()
 			st, err := db.StrmTasks.Get(ctx, id)
 			if err != nil {
 				t.Fatal(err)

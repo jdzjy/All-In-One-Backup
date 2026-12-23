@@ -110,6 +110,24 @@ func CleanWrappedURL(value string) string {
 	}
 }
 
+// CleanRequestPath 合并请求路径中连续的斜杠，供反代路由匹配使用。
+// 部分客户端（如 Emby for Kodi）会把地址和 /emby 前缀拼成 //emby/...，
+// 若不先规范化，锚定的路由正则会把请求当作普通请求直接透传。
+func CleanRequestPath(path string) string {
+	if !strings.Contains(path, "//") {
+		return path
+	}
+	var b strings.Builder
+	b.Grow(len(path))
+	for i := 0; i < len(path); i++ {
+		if path[i] == '/' && i > 0 && path[i-1] == '/' {
+			continue
+		}
+		b.WriteByte(path[i])
+	}
+	return b.String()
+}
+
 // NormalizeOptionalPort 校验并规范化可选端口号，空值返回空。
 func NormalizeOptionalPort(raw string) (string, error) {
 	v := strings.TrimSpace(raw)
@@ -146,7 +164,7 @@ func PublicBase(r *http.Request, port string) string {
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = net.JoinHostPort(h, port)
 		} else {
-			host = net.JoinHostPort(strings.Split(host, ":")[0], port)
+			host = net.JoinHostPort(strings.Trim(host, "[]"), port)
 		}
 	}
 	return scheme + "://" + host

@@ -228,6 +228,10 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 	return s.repo.Delete(ctx, id)
 }
 
+func shouldTouchLastUsed(lastUsed, now time.Time) bool {
+	return lastUsed.IsZero() || !lastUsed.UTC().Truncate(time.Minute).Equal(now.UTC().Truncate(time.Minute))
+}
+
 func (s *Service) validateType(ctx context.Context, raw, keyType string) (*domain.ApiKey, error) {
 	if s == nil || s.repo == nil {
 		return nil, domain.Errf(domain.CodeInternal)
@@ -250,7 +254,9 @@ func (s *Service) validateType(ctx context.Context, raw, keyType string) (*domai
 	if row.KeyType != keyType {
 		return nil, domain.Errorf(domain.CodePermissionDenied, "API Key 权限不足")
 	}
-	_ = s.repo.TouchLastUsed(ctx, row.ID, now)
+	if shouldTouchLastUsed(row.LastUsedAt, now) {
+		_ = s.repo.TouchLastUsed(ctx, row.ID, now)
+	}
 	return row, nil
 }
 
@@ -273,8 +279,9 @@ func (s *Service) ValidateReadonly(ctx context.Context, raw string) error {
 }
 
 type RotateStrmResult struct {
-	StrmKey       StrmKeyView              `json:"strm_key"`
-	ReplaceResult *strm.ReplaceTokenResult `json:"replace_result,omitempty"`
+	StrmKey       StrmKeyView         `json:"strm_key"`
+	KeyRotated    bool                `json:"key_rotated"`
+	ReplaceResult *strm.RewriteResult `json:"replace_result,omitempty"`
 }
 
 func (s *Service) RotateStrmKey(ctx context.Context, applyToExisting bool) (RotateStrmResult, error) {
@@ -282,29 +289,19 @@ func (s *Service) RotateStrmKey(ctx context.Context, applyToExisting bool) (Rota
 	if s.settings == nil {
 		return out, domain.Errf(domain.CodeInternal)
 	}
-	oldToken, err := s.readOrCreateStrmToken(ctx)
-	if err != nil {
-		return out, err
-	}
 	newToken, err := NewRawKey(PrefixStrm)
 	if err != nil {
 		return out, domain.Wrap(domain.CodeInternal, err)
 	}
 	if err := s.settings.Update(ctx, map[string]string{settings.KeyStrmToken: newToken}); err != nil {
-		return out, err
+		return out, domain.Errorf(domain.CodeInternal, "无法保存新密钥，STRM Key 未更换").WithDetails(map[string]any{"key_rotated": false})
 	}
-	if applyToExisting && s.strmDir != "" {
-		rep, err := strm.ReplaceTokenInFiles(s.strmDir, oldToken, newToken, s.secret)
-		if err != nil {
-			return out, err
-		}
+	out.KeyRotated = true
+	out.StrmKey = buildStrmKeyView(newToken)
+	if applyToExisting {
+		rep := strm.ReplaceTokenInFiles(s.strmDir, newToken, s.secret, s.settings.IsRetiredStrmToken)
 		out.ReplaceResult = &rep
 	}
-	strmKey, err := s.buildStrmKeyView(newToken)
-	if err != nil {
-		return out, err
-	}
-	out.StrmKey = strmKey
 	return out, nil
 }
 
@@ -313,7 +310,7 @@ func (s *Service) ensureStrmKey(ctx context.Context) (StrmKeyView, error) {
 	if err != nil {
 		return StrmKeyView{}, err
 	}
-	return s.buildStrmKeyView(token)
+	return buildStrmKeyView(token), nil
 }
 
 func (s *Service) readOrCreateStrmToken(ctx context.Context) (string, error) {
@@ -337,7 +334,7 @@ func (s *Service) readOrCreateStrmToken(ctx context.Context) (string, error) {
 	return raw, nil
 }
 
-func (s *Service) buildStrmKeyView(token string) (StrmKeyView, error) {
+func buildStrmKeyView(token string) StrmKeyView {
 	return StrmKeyView{
 		Name:        "STRM 媒体访问",
 		Key:         token,
@@ -347,7 +344,7 @@ func (s *Service) buildStrmKeyView(token string) (StrmKeyView, error) {
 		System:      true,
 		Deletable:   false,
 		Disableable: false,
-	}, nil
+	}
 }
 
 func toKeyView(row *domain.ApiKey, raw string) KeyView {

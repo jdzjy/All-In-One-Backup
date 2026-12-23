@@ -528,9 +528,7 @@ func (m *Manager) RemoveTasksByAccount(ctx context.Context, accountID int64) (in
 	m.mu.Lock()
 	ids := make([]string, 0)
 	for id, st := range m.tasks {
-		usesTarget := st.AccountID == accountID
-		usesSource := isCrossTransferDownload(st) && st.SourceAccountID == accountID
-		if usesTarget || usesSource {
+		if uploadTaskUsesAccount(st, accountID) {
 			ids = append(ids, id)
 		}
 	}

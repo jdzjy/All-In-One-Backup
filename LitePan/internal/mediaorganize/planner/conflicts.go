@@ -232,8 +232,7 @@ func (p *Planner) detectTargetNameConflicts() {
 }
 
 func (p *Planner) resolveExistingTargetParent(parentRef string) (string, bool) {
-	parentRef = strings.TrimSpace(parentRef)
-	if parentRef == "" {
+	if strings.TrimSpace(parentRef) == "" {
 		return "", false
 	}
 	if !strings.HasPrefix(parentRef, "ref:") {
@@ -304,7 +303,7 @@ func aMetadata(a *moplan.PlanAction, key string) any {
 }
 
 func strMeta(v any, fallback string) string {
-	if s := strings.TrimSpace(fmt.Sprint(v)); s != "" && s != "<nil>" {
+	if s, _ := v.(string); strings.TrimSpace(s) != "" {
 		return s
 	}
 	return fallback

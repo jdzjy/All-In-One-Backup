@@ -82,6 +82,120 @@ type fakeProvider struct{ drv driver.Driver }
 
 func (p fakeProvider) Get(context.Context, int64) (driver.Driver, error) { return p.drv, nil }
 
+type cleanupUploadTempDriver struct {
+	fakeDeleterDriver
+	cleanupCalls int
+	cleanupState map[string]any
+	cleanupErr   error
+}
+
+func (d *cleanupUploadTempDriver) CleanupUploadState(_ context.Context, state map[string]any) error {
+	d.cleanupCalls++
+	d.cleanupState = state
+	return d.cleanupErr
+}
+
+func TestDeleteTaskCleansUploadTempState(t *testing.T) {
+	drv := &cleanupUploadTempDriver{}
+	m := NewManager(Options{Exec: driverexec.New(fakeProvider{drv: drv}, nil)})
+	const id = "cleanup-temp"
+	m.mu.Lock()
+	m.tasks[id] = &taskState{
+		Task:       Task{TaskID: id, AccountID: 7, Status: StatusCanceled, TargetPath: "dir"},
+		resumeData: map[string]any{"temp_path": "dir/.upload-temp", "parent_id": "dir"},
+	}
+	m.mu.Unlock()
+	if ok, err := m.Delete(t.Context(), id, false); err != nil || !ok {
+		t.Fatalf("删除任务失败：ok=%v err=%v", ok, err)
+	}
+	if drv.cleanupCalls != 1 || drv.cleanupState["temp_path"] != "dir/.upload-temp" {
+		t.Fatalf("删除任务应调用驱动的临时文件清理能力：calls=%d state=%#v", drv.cleanupCalls, drv.cleanupState)
+	}
+	if _, ok := m.Get(t.Context(), id); ok {
+		t.Fatal("任务记录应已删除")
+	}
+}
+
+func TestDeleteTaskKeepsTaskWhenCleanupFails(t *testing.T) {
+	drv := &cleanupUploadTempDriver{cleanupErr: errors.New("临时文件正在占用")}
+	m := NewManager(Options{Exec: driverexec.New(fakeProvider{drv: drv}, nil)})
+	const id = "cleanup-retry"
+	m.mu.Lock()
+	m.tasks[id] = &taskState{
+		Task:       Task{TaskID: id, AccountID: 7, Status: StatusCanceled},
+		resumeData: map[string]any{"temp_path": "dir/.upload-temp"},
+	}
+	m.mu.Unlock()
+	if ok, err := m.Delete(t.Context(), id, false); !ok || err == nil {
+		t.Fatalf("清理失败时应返回错误：ok=%v err=%v", ok, err)
+	}
+	if _, ok := m.Get(t.Context(), id); !ok {
+		t.Fatal("临时状态清理失败时任务必须保留，供用户重试")
+	}
+	drv.cleanupErr = nil
+	if ok, err := m.Delete(t.Context(), id, false); !ok || err != nil {
+		t.Fatalf("清理恢复后重试删除应成功：ok=%v err=%v", ok, err)
+	}
+	if _, ok := m.Get(t.Context(), id); ok {
+		t.Fatal("清理成功后应移除任务")
+	}
+}
+
+type maintenanceOnlyProvider struct{ drv driver.Driver }
+
+func (maintenanceOnlyProvider) Get(context.Context, int64) (driver.Driver, error) {
+	return nil, domain.Errorf(domain.CodeValidation, "账号已停用")
+}
+
+func (p maintenanceOnlyProvider) GetForMaintenance(context.Context, int64) (driver.Driver, error) {
+	return p.drv, nil
+}
+
+func TestDeleteTaskCleansUploadTempStateForInactiveAccount(t *testing.T) {
+	drv := &cleanupUploadTempDriver{}
+	m := NewManager(Options{Exec: driverexec.New(maintenanceOnlyProvider{drv: drv}, nil)})
+	const id = "cleanup-inactive"
+	m.mu.Lock()
+	m.tasks[id] = &taskState{
+		Task:       Task{TaskID: id, AccountID: 7, Status: StatusCanceled},
+		resumeData: map[string]any{"temp_path": "dir/.upload-temp"},
+	}
+	m.mu.Unlock()
+	if ok, err := m.Delete(t.Context(), id, false); !ok || err != nil {
+		t.Fatalf("停用账号也应在账号删除前清理临时状态：ok=%v err=%v", ok, err)
+	}
+	if drv.cleanupCalls != 1 {
+		t.Fatalf("应调用一次临时状态清理：calls=%d", drv.cleanupCalls)
+	}
+}
+
+func TestPrepareAccountUploadCleanupKeepsTaskForTransaction(t *testing.T) {
+	drv := &cleanupUploadTempDriver{}
+	m := NewManager(Options{Exec: driverexec.New(fakeProvider{drv: drv}, nil)})
+	const id = "account-preclean"
+	m.mu.Lock()
+	m.tasks[id] = &taskState{
+		Task:       Task{TaskID: id, AccountID: 7, Status: StatusCanceled},
+		resumeData: map[string]any{"temp_path": "dir/.upload-temp"},
+	}
+	m.mu.Unlock()
+	if err := m.PrepareAccountUploadCleanup(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if drv.cleanupCalls != 1 {
+		t.Fatalf("前置阶段应清理临时状态：calls=%d", drv.cleanupCalls)
+	}
+	if _, ok := m.Get(t.Context(), id); !ok {
+		t.Fatal("前置阶段不能删除任务，否则账号删库失败会留下部分状态")
+	}
+	if ok, err := m.Delete(t.Context(), id, false); !ok || err != nil {
+		t.Fatalf("删库成功后应正常移除任务：ok=%v err=%v", ok, err)
+	}
+	if drv.cleanupCalls != 1 {
+		t.Fatalf("已清理的临时状态不应重复调用：calls=%d", drv.cleanupCalls)
+	}
+}
+
 type fakeUploadAccounts struct{}
 
 func (fakeUploadAccounts) LookupUploadAccount(context.Context, int64) (string, string, error) {
@@ -209,6 +323,7 @@ type priorityCrossTransferDriver struct {
 type rangeDownloadDriver struct {
 	serverURL string
 	size      int64
+	modTime   time.Time
 }
 
 func (d *blockingCrossTransferDriver) Config() driver.Config      { return driver.Config{Name: "mock"} }
@@ -308,6 +423,10 @@ func (d *rangeDownloadDriver) ListFiles(context.Context, string) ([]domain.FileI
 }
 func (d *rangeDownloadDriver) ResolveDownload(context.Context, driver.DownloadRequest) (*domain.DownloadInfo, error) {
 	return &domain.DownloadInfo{URL: d.serverURL, Size: d.size}, nil
+}
+
+func (d *rangeDownloadDriver) GetFileInfo(context.Context, string) (*domain.FileItem, error) {
+	return &domain.FileItem{ID: "source", Name: "file.bin", Size: d.size, ModTime: d.modTime}, nil
 }
 
 // chunkedRangeDownloadDriver 返回分片参数（1MB × 4 并发），用于验证跨盘分片并发下载路径。

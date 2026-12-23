@@ -36,6 +36,10 @@ func newScrapeSettings(t *testing.T, values map[string]string) *settings.Service
 	return service
 }
 
+func scanWorks(root string) ([]workGroup, error) {
+	return Scope{}.scanWorks(root)
+}
+
 func TestGroupWorks_TVSeasonsCollapse(t *testing.T) {
 	root := t.TempDir()
 	show := filepath.Join(root, "三体 (2023)")
@@ -47,11 +51,10 @@ func TestGroupWorks_TVSeasonsCollapse(t *testing.T) {
 	mustWrite(t, filepath.Join(s1, "E02.strm"), "x")
 	mustWrite(t, filepath.Join(s2, "E01.strm"), "x")
 
-	entries, err := scanStrmFiles(root)
+	works, err := scanWorks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	works := groupWorks(root, entries)
 	if len(works) != 1 {
 		t.Fatalf("want 1 work, got %d", len(works))
 	}

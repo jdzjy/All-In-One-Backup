@@ -222,7 +222,7 @@ func (s *Service) Rematch(ctx context.Context, req RematchRequest) (*Item, bool,
 	if req.StrmTaskID <= 0 || strings.TrimSpace(req.ItemID) == "" || strings.TrimSpace(req.TMDBID) == "" {
 		return nil, false, domain.Errorf(domain.CodeValidation, "参数不完整")
 	}
-	root, g, err := s.prepareRematchTarget(ctx, req.StrmTaskID, req.ItemID)
+	root, g, err := s.resolveWork(ctx, req.StrmTaskID, req.ItemID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -320,11 +320,7 @@ func (s *Service) MarkNormal(ctx context.Context, req MarkNormalRequest) (*Item,
 		return nil, domain.Errorf(domain.CodeValidation, "刮削任务进行中")
 	}
 	defer s.operationMu.Unlock()
-	_, root, err := s.resolveTask(ctx, req.StrmTaskID)
-	if err != nil {
-		return nil, err
-	}
-	g, err := findWorkByID(root, req.ItemID)
+	root, g, err := s.resolveWork(ctx, req.StrmTaskID, req.ItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +361,7 @@ func (s *Service) Rescrape(ctx context.Context, req RescrapeRequest) (*Item, boo
 	if req.StrmTaskID <= 0 || strings.TrimSpace(req.ItemID) == "" {
 		return nil, false, domain.Errorf(domain.CodeValidation, "参数不完整")
 	}
-	root, g, err := s.prepareRematchTarget(ctx, req.StrmTaskID, req.ItemID)
+	root, g, err := s.resolveWork(ctx, req.StrmTaskID, req.ItemID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -425,13 +421,21 @@ func (s *Service) Rescrape(ctx context.Context, req RescrapeRequest) (*Item, boo
 	return &current, true, nil
 }
 
-func (s *Service) prepareRematchTarget(ctx context.Context, taskID int64, itemID string) (string, workGroup, error) {
+func (s *Service) resolveWork(ctx context.Context, taskID int64, itemID string) (string, workGroup, error) {
 	_, root, err := s.resolveTask(ctx, taskID)
 	if err != nil {
 		return "", workGroup{}, err
 	}
-	g, err := findWorkByID(root, itemID)
-	return root, g, err
+	works, err := s.GetScope(taskID).scanWorks(root)
+	if err != nil {
+		return "", workGroup{}, err
+	}
+	for _, g := range works {
+		if pathToItemID(g.relKey) == itemID {
+			return root, g, nil
+		}
+	}
+	return "", workGroup{}, domain.Errorf(domain.CodeNotFound, "条目不存在")
 }
 
 func (s *Service) OpenArtwork(ctx context.Context, strmTaskID int64, rel string) (*os.File, error) {
@@ -483,15 +487,19 @@ func (s *Service) run(ctx context.Context, req RunRequest) error {
 	}
 	if st, serr := os.Stat(root); serr != nil || !st.IsDir() {
 		if serr != nil && os.IsNotExist(serr) {
-			return domain.Errorf(domain.CodeValidation, "STRM 输出目录不存在：%s", root)
+			message := fmt.Sprintf("STRM 输出目录不存在：%s", root)
+			s.setProgress(func(p *Progress) {
+				p.Total, p.Done, p.Skipped, p.Failed = 0, 0, 0, 0
+				p.Message, p.Error, p.CurrentItemID, p.NoWork = message, "", "", true
+			})
+			return domain.Errorf(domain.CodeValidation, "%s", message)
 		}
 		return domain.Errorf(domain.CodeValidation, "STRM 输出目录无效：%s", root)
 	}
-	works, err := scanWorks(root)
+	works, err := s.GetScope(req.StrmTaskID).scanWorks(root)
 	if err != nil {
 		return err
 	}
-	works = filterWorksByScope(works, s.GetScope(req.StrmTaskID).ExcludedDirs)
 	if len(works) == 0 {
 		s.setProgress(func(p *Progress) {
 			p.Total = 0
@@ -501,6 +509,7 @@ func (s *Service) run(ctx context.Context, req RunRequest) error {
 			p.CurrentItemID = ""
 			p.Message = "当前刮削范围内没有 .strm 文件"
 			p.Error = ""
+			p.NoWork = true
 		})
 		return domain.Errorf(domain.CodeValidation, "当前刮削范围内没有 .strm 文件：%s", root)
 	}

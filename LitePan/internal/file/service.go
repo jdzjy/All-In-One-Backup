@@ -56,6 +56,19 @@ func (s *Service) InvalidateDirectoryCaches(accountID int64) {
 	cache.InvalidateAccountDirKeys(s.cache, accountID)
 }
 
+func (s *Service) invalidateFileCaches(accountID int64, fileIDs ...string) {
+	if s == nil || s.cache == nil {
+		return
+	}
+	for _, fileID := range fileIDs {
+		if fileID == "" {
+			continue
+		}
+		s.cache.InvalidateKey(cache.FileInfoKey(accountID, fileID))
+		s.cache.InvalidatePrefix(cache.DownloadURLPrefix(accountID, fileID))
+	}
+}
+
 // List 列举某账号下 parentID 目录的子项。forceRefresh 时跳过并失效该目录缓存。
 func (s *Service) List(ctx context.Context, accountID int64, parentID string, forceRefresh bool) ([]domain.FileItem, error) {
 	parentID = cache.NormalizeDirParentID(parentID)
@@ -321,12 +334,22 @@ func (s *Service) DeleteFiles(ctx context.Context, accountID int64, fileIDs []st
 }
 
 func (s *Service) MoveFiles(ctx context.Context, accountID int64, fileIDs []string, targetParentID, sourceParentID string) error {
+	_, err := s.moveFiles(ctx, accountID, fileIDs, targetParentID, sourceParentID, "", false)
+	return err
+}
+
+func (s *Service) moveFiles(ctx context.Context, accountID int64, fileIDs []string, targetParentID, sourceParentID, newName string, overwrite bool) (bool, error) {
 	targetParentID = cache.NormalizeDirParentID(targetParentID)
 	sourceParentID = cache.NormalizeDirParentID(sourceParentID)
 	if err := s.exec.Check(ctx, accountID); err != nil {
-		return err
+		return false, err
 	}
+	var named bool
 	err := s.exec.Run(ctx, accountID, func(drv driver.Driver) error {
+		if mover, ok := drv.(driver.NamedMover); ok && newName != "" && len(fileIDs) == 1 {
+			named = true
+			return mover.MoveFileTo(ctx, fileIDs[0], targetParentID, newName, overwrite)
+		}
 		mover, ok := drv.(driver.Mover)
 		if !ok {
 			return domain.Errf(domain.CodeNotImplement)
@@ -335,7 +358,7 @@ func (s *Service) MoveFiles(ctx context.Context, accountID int64, fileIDs []stri
 	})
 	if err != nil {
 		s.log.Warn("移动文件失败", "account_id", accountID, "count", len(fileIDs), "err", err)
-		return err
+		return false, err
 	}
 	s.log.Debug("移动文件成功", "account_id", accountID, "count", len(fileIDs), "source", sourceParentID, "target", targetParentID)
 	s.publishMutation(ctx, eventbus.FileMutated{
@@ -345,7 +368,7 @@ func (s *Service) MoveFiles(ctx context.Context, accountID int64, fileIDs []stri
 		OldParentID: sourceParentID,
 		FileIDs:     fileIDs,
 	})
-	return nil
+	return named, nil
 }
 
 func (s *Service) CopyFiles(ctx context.Context, accountID int64, fileIDs []string, targetParentID string) error {
@@ -509,6 +532,7 @@ func (s *Service) publishMutation(ctx context.Context, e eventbus.FileMutated) {
 	e.OldParentID = cache.NormalizeDirParentID(e.OldParentID)
 	if s.cache != nil {
 		cache.ApplyMutation(s.cache, e)
+		e.CacheHandled = true
 	}
 	if s.bus != nil {
 		s.bus.Publish(ctx, e)

@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"litepan/internal/domain"
+	"litepan/internal/eventbus"
 )
 
 // 当前目录命中哪个任务、以及它相对任务根的目录段，必须按「目录段数组」算。
@@ -141,6 +143,11 @@ func TestCurrentDirectoryAndScanAgreeOnSTRMWrites(t *testing.T) {
 			svc, st := testService(t)
 			ctx := t.Context()
 			svc.strmDir = t.TempDir()
+			bus := eventbus.New(nil)
+			t.Cleanup(func() { _ = bus.Close(context.Background()) })
+			svc.bus = bus
+			events := make(chan eventbus.StrmUpdated, 1)
+			lockFree := make(chan bool, 1)
 			svc.secret = []byte("test-strm-signing-key")
 			if err := svc.settings.Update(ctx, map[string]string{
 				settings.KeyStrmISOFilenameEnabled: "true", settings.KeyStrmSignatureEnabled: "true",
@@ -153,9 +160,14 @@ func TestCurrentDirectoryAndScanAgreeOnSTRMWrites(t *testing.T) {
 			}
 			task := &domain.StrmTask{Name: "任务", AccountID: accountID, ParentID: "library", Path: "/库", OutputFolder: "任务",
 				Extensions: "mkv;iso", ScanMode: tc.mode, Status: domain.StrmStatusActive}
-			if _, err := st.StrmTasks.Create(ctx, task); err != nil {
+			taskID, err := st.StrmTasks.Create(ctx, task)
+			if err != nil {
 				t.Fatal(err)
 			}
+			eventbus.Subscribe(bus, func(_ context.Context, event eventbus.StrmUpdated) {
+				lockFree <- !svc.IsTaskFileOperationBusy(taskID)
+				events <- event
+			})
 			token, err := svc.ensureToken(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -228,6 +240,17 @@ func TestCurrentDirectoryAndScanAgreeOnSTRMWrites(t *testing.T) {
 			got, err := svc.GenerateCurrentDirectory(ctx, accountID, "library", "/库", []string{"库"}, entries)
 			if err != nil || got.Created != 1 || got.Updated != tc.updated || got.SkippedConflict != tc.conflicts || got.Deleted != 0 {
 				t.Fatalf("当前目录结果=%+v，错误=%v", got, err)
+			}
+			select {
+			case event := <-events:
+				if free := <-lockFree; !free {
+					t.Fatal("收到当前目录生成事件时任务文件锁仍被占用")
+				}
+				if event.TaskID != taskID || event.GeneratedCount != got.StrmGeneratedCount || event.UpdatedCount != got.StrmUpdatedCount {
+					t.Fatalf("当前目录生成事件=%+v，任务 ID=%d，结果=%+v", event, taskID, got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("等待当前目录生成 STRM 事件超时")
 			}
 			verify(svc.strmDir)
 			status(0)
