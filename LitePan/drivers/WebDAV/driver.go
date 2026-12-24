@@ -207,7 +207,7 @@ func (d *Driver) ensureUploadClient() (*gowebdav.Client, error) {
 func webdavPath(fi interface{ Name() string }) (string, bool) {
 	type pather interface{ Path() string }
 	if p, ok := fi.(pather); ok {
-		if s := p.Path(); s != "" {
+		if s := strings.TrimSpace(p.Path()); s != "" {
 			return s, true
 		}
 	}

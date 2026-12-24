@@ -33,10 +33,14 @@ func NewFailureCollector() *FailureCollector {
 }
 
 func (c *FailureCollector) Add(kind ScanFailureKind, path, reason string) {
-	if c == nil || strings.TrimSpace(path) == "" {
+	if c == nil || path == "" {
 		return
 	}
+	path = strings.TrimSpace(path)
 	reason = strings.TrimSpace(reason)
+	if path == "" {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.seen == nil {

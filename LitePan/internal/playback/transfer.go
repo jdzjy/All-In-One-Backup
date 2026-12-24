@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -38,12 +37,8 @@ func transferSettings(link domain.DownloadInfo) (int64, int) {
 // DownloadOriginal 并发直写文件区间，不缓存整片。progress 串行报告本次写入量和
 // 连续已写入的文件偏移；返回偏移可用于截断未完成的乱序尾部，安全恢复任务。
 func (s *Service) DownloadOriginal(ctx context.Context, w io.WriterAt, accountID int64, fileID string, res Resolved, start, end int64, progress func(int64, int64) error) (int64, error) {
-	localPath := res.Link.LocalPath
-	if s == nil || w == nil || accountID <= 0 || fileID == "" || start < 0 || end < start || (res.Link.URL == "" && strings.TrimSpace(localPath) == "") {
+	if s == nil || w == nil || accountID <= 0 || fileID == "" || start < 0 || end < start || res.Link.URL == "" {
 		return start, domain.Errorf(domain.CodeValidation, "源文件下载参数无效")
-	}
-	if strings.TrimSpace(localPath) != "" {
-		return downloadLocalOriginalRange(ctx, w, localPath, start, end, progress)
 	}
 	size := res.File.Size
 	if size <= 0 {

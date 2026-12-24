@@ -2,10 +2,7 @@ package app
 
 import (
 	"context"
-	"net"
 	"net/http"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"litepan/internal/adminauth"
@@ -16,9 +13,9 @@ import (
 	"litepan/internal/buildinfo"
 	"litepan/internal/cache"
 	"litepan/internal/config"
+	"litepan/internal/coverextract"
 	"litepan/internal/logx"
 	"litepan/internal/notification"
-	"litepan/internal/plugin"
 	"litepan/internal/settings"
 	"litepan/internal/spacecleanup"
 )
@@ -54,9 +51,11 @@ func wireHTTPServer(cfg config.Config, logs *logx.Manager, st *storeBundle, core
 	if err != nil {
 		return nil, err
 	}
-	pluginSvc, err := plugin.New(plugin.Options{
-		RootDir:    filepath.Join(cfg.DataDir, "plugins"),
-		APIBaseURL: pluginAPIBaseURL(cfg.ListenAddr),
+	coverExtractSvc, err := coverextract.New(coverextract.Options{
+		DataDir:    cfg.DataDir,
+		ListenAddr: cfg.ListenAddr,
+		Files:      svc.files,
+		Playback:   svc.playback,
 		Log:        logs.For(logx.ModuleSystem),
 	})
 	if err != nil {
@@ -105,6 +104,12 @@ func wireHTTPServer(cfg config.Config, logs *logx.Manager, st *storeBundle, core
 				return nil
 			}
 			return svc.fuseReadCache.ClearAll(ctx)
+		},
+		CoverExtractStats: func() (int, int, int64) {
+			return coverExtractSvc.Stats()
+		},
+		ClearCoverExtract: func() (int, int, int64) {
+			return coverExtractSvc.ClearWithStats()
 		},
 		AfterMetadataClear: func() {
 			core.listHits.Reset()
@@ -155,7 +160,7 @@ func wireHTTPServer(cfg config.Config, logs *logx.Manager, st *storeBundle, core
 		Announcement:      announcement.New(announcement.DefaultURL),
 		BackupRestore:     backupRestoreSvc,
 		SpaceCleanup:      spaceCleanupSvc,
-		Plugins:           pluginSvc,
+		CoverExtract:      coverExtractSvc,
 		DataDir:           cfg.DataDir,
 		StrmDir:           cfg.StrmDir,
 		OnSettingsUpdated: cacheSettingsHook(core.cache, st.settings, cfg.DataDir),
@@ -167,20 +172,6 @@ func wireHTTPServer(cfg config.Config, logs *logx.Manager, st *storeBundle, core
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}, nil
-}
-
-func pluginAPIBaseURL(listenAddr string) string {
-	addr := strings.TrimSpace(listenAddr)
-	if addr == "" {
-		return "http://127.0.0.1:5211"
-	}
-	if _, port, err := net.SplitHostPort(addr); err == nil && port != "" {
-		return "http://127.0.0.1:" + port
-	}
-	if strings.HasPrefix(addr, ":") {
-		return "http://127.0.0.1" + addr
-	}
-	return "http://127.0.0.1:5211"
 }
 
 func cacheSettingsHook(cacheSvc *cache.Service, settingsSvc *settings.Service, dataDir string) func(map[string]string) {

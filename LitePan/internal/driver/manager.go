@@ -61,28 +61,23 @@ func (m *Manager) SetAuthGuards(initialize func(context.Context, int64, func(con
 // Get 返回账号对应的驱动实例：配置未变则复用，变了则重建。
 func (m *Manager) Get(ctx context.Context, accountID int64) (Driver, error) {
 	if m.authInitialize == nil {
-		return m.get(ctx, accountID, false)
+		return m.get(ctx, accountID)
 	}
 	var drv Driver
 	err := m.authInitialize(ctx, accountID, func(ctx context.Context) error {
 		var err error
-		drv, err = m.get(ctx, accountID, false)
+		drv, err = m.get(ctx, accountID)
 		return err
 	})
 	return drv, err
 }
 
-// GetForMaintenance 只用于账号删除前的本地临时状态清理；不走认证初始化，也允许已停用账号。
-func (m *Manager) GetForMaintenance(ctx context.Context, accountID int64) (Driver, error) {
-	return m.get(ctx, accountID, true)
-}
-
-func (m *Manager) get(ctx context.Context, accountID int64, allowInactive bool) (Driver, error) {
+func (m *Manager) get(ctx context.Context, accountID int64) (Driver, error) {
 	acc, err := m.repo.Get(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
-	if !acc.IsActive && !allowInactive {
+	if !acc.IsActive {
 		return nil, domain.Errorf(domain.CodeValidation, "账号已停用")
 	}
 	hash := configHash(acc.Config)
@@ -145,8 +140,9 @@ func (m *Manager) buildDriver(ctx context.Context, accountID int64, acc *domain.
 	return drv, nil
 }
 
-// ResetTransport 在网络故障后释放并移除缓存实例，下次访问时按当前配置重建。
-// 已调用 Drop 的实例可能无法再使用。
+// ResetTransport 网络故障后重置该账号的驱动实例：释放旧实例并从缓存移除，
+// 下次访问时按当前配置自动重建（对 Drop 后不再可用的驱动如 WebDAV 必须重建，
+// 否则残留实例会一直报"客户端未初始化"）。
 func (m *Manager) ResetTransport(ctx context.Context, accountID int64) {
 	m.mu.Lock()
 	inst, ok := m.instances[accountID]

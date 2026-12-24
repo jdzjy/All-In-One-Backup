@@ -39,7 +39,12 @@ func mapError(err error) error {
 	}
 }
 
-// trimSlash 只规范斜杠，空格是路径名的一部分。
+// trimSlash 清理路径首尾空白与多余斜杠，保留单个前导斜杠。
 func trimSlash(p string) string {
-	return "/" + strings.Trim(p, "/")
+	s := strings.TrimSpace(p)
+	s = strings.Trim(s, "/")
+	if s == "" {
+		return "/"
+	}
+	return "/" + s
 }

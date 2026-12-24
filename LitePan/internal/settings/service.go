@@ -26,10 +26,6 @@ type Service struct {
 	vals        map[string]string // 仅 DB 中存在的覆盖值
 }
 
-type configBatchWriter interface {
-	SetMany(ctx context.Context, values map[string]string) error
-}
-
 // SetLogger 装配期注入 config 模块 logger；不调用则不记录变更日志。
 func (s *Service) SetLogger(log *slog.Logger) {
 	s.log = log
@@ -219,32 +215,22 @@ func (s *Service) update(ctx context.Context, in map[string]string, writeLog boo
 		}
 		normalized[k] = val
 	}
-	writes := make(map[string]string, len(normalized)+1)
-	for k, v := range normalized {
-		writes[k] = v
-	}
 	if next, ok := normalized[KeyStrmToken]; ok {
 		s.strmTokenMu.Lock()
 		defer s.strmTokenMu.Unlock()
 		if old := s.String(KeyStrmToken); old != "" && old != next {
-			s.addRetiredStrmToken(writes, old)
-		}
-	}
-	if len(writes) > 0 {
-		if writer, ok := s.repo.(configBatchWriter); ok {
-			if err := writer.SetMany(ctx, writes); err != nil {
+			if err := s.rememberStrmToken(ctx, old); err != nil {
 				return err
 			}
-		} else {
-			for k, v := range writes {
-				if err := s.repo.Set(ctx, k, v); err != nil {
-					return err
-				}
-			}
+		}
+	}
+	for k, v := range normalized {
+		if err := s.repo.Set(ctx, k, v); err != nil {
+			return err
 		}
 	}
 	s.mu.Lock()
-	for k, v := range writes {
+	for k, v := range normalized {
 		s.vals[k] = v
 	}
 	s.mu.Unlock()
@@ -283,14 +269,20 @@ func (s *Service) IsRetiredStrmToken(token string) bool {
 	return strings.Contains(" "+hashes+" ", " "+strmTokenDigest(token)+" ")
 }
 
-func (s *Service) addRetiredStrmToken(writes map[string]string, token string) {
+func (s *Service) rememberStrmToken(ctx context.Context, token string) error {
 	hashes, _ := s.raw(strmRetiredTokenHashes)
 	digest := strmTokenDigest(token)
 	if strings.Contains(" "+hashes+" ", " "+digest+" ") {
-		return
+		return nil
 	}
 	hashes = strings.TrimSpace(hashes + " " + digest)
-	writes[strmRetiredTokenHashes] = hashes
+	if err := s.repo.Set(ctx, strmRetiredTokenHashes, hashes); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.vals[strmRetiredTokenHashes] = hashes
+	s.mu.Unlock()
+	return nil
 }
 
 func strmTokenDigest(token string) string {

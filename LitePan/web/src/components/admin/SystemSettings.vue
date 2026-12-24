@@ -102,7 +102,6 @@ const { saving, runSave } = useSettingsSave();
 const categories = ref<SettingCategory[]>([]);
 const items = ref<SettingItem[]>([]);
 const settingsLoaded = ref(false);
-const systemConfigLoaded = ref(false);
 const form = reactive<Record<string, string>>({});
 const original = reactive<Record<string, string>>({});
 
@@ -241,9 +240,9 @@ const accentColor = computed(() => {
 });
 
 const canSave = computed(() => {
-  if (isSecurityTab.value) return systemConfigLoaded.value && securityDirty.value && !passwordsMismatch.value;
-  if (isHomepageTab.value) return systemConfigLoaded.value && homepageDirty.value;
-  if (isServicesTab.value) return settingsLoaded.value && servicesDirty.value;
+  if (isSecurityTab.value) return securityDirty.value && !passwordsMismatch.value;
+  if (isHomepageTab.value) return homepageDirty.value;
+  if (isServicesTab.value) return servicesDirty.value;
   return false;
 });
 
@@ -309,7 +308,6 @@ function applySystemConfig(config: {
   homepageOriginal.header_effects_enabled = homepageForm.header_effects_enabled;
   homepageForm.index_strm_auto_detect_enabled = config.index_strm_auto_detect_enabled ?? true;
   homepageOriginal.index_strm_auto_detect_enabled = homepageForm.index_strm_auto_detect_enabled;
-  systemConfigLoaded.value = true;
 }
 
 async function loadSystemConfig() {
@@ -355,10 +353,6 @@ onBeforeUnmount(() => {
 });
 
 async function saveSecurity() {
-  if (!systemConfigLoaded.value) {
-    toast.error("系统配置尚未加载成功，请重试");
-    return;
-  }
   if (props.forcePasswordChange && !newPassword.value) {
     toast.error("当前管理员密码需要升级，请先设置新密码");
     return;
@@ -393,12 +387,9 @@ async function saveSecurity() {
 }
 
 async function saveHomepage() {
-  if (!systemConfigLoaded.value) {
-    toast.error("系统配置尚未加载成功，请重试");
-    return;
-  }
   await runSave(async () => {
     await updateCredentials({
+      admin_username: securityForm.admin_username.trim(),
       index_account_switch_mode: homepageForm.index_account_switch_mode,
       compact_home_enabled: homepageForm.compact_home_enabled,
       admin_home_return_mode: homepageForm.admin_home_return_mode,
@@ -414,10 +405,6 @@ async function saveHomepage() {
 }
 
 async function saveServices() {
-  if (!settingsLoaded.value) {
-    toast.error("系统设置尚未加载成功，请重试");
-    return;
-  }
   if (!servicesDirty.value) return;
   await runSave(async () => {
     const changed: Record<string, string> = {};

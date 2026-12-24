@@ -32,7 +32,11 @@ func formatTime(t time.Time) string {
 }
 
 func normalizePath(path string) string {
-	return "/" + strings.Trim(strings.TrimSpace(path), "/")
+	path = "/" + strings.Trim(strings.TrimSpace(path), "/")
+	if path == "/" {
+		return "/"
+	}
+	return strings.TrimRight(path, "/")
 }
 
 func ternaryStatus(ok bool) string {
@@ -40,18 +44,6 @@ func ternaryStatus(ok bool) string {
 		return "success"
 	}
 	return "failed"
-}
-
-func actionResult(status string, success bool, message string, data any) map[string]any {
-	out := map[string]any{"status": status, "success": success, "message": message}
-	if data != nil {
-		out["data"] = data
-	}
-	return out
-}
-
-func actionFailure(message string) map[string]any {
-	return actionResult("failed", false, message, nil)
 }
 
 func anyString(v any) string {

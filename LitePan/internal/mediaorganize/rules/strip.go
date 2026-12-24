@@ -10,7 +10,12 @@ func PreprocessDottedFilename(name string) string {
 		return name
 	}
 	m := dottedYearRe.FindStringSubmatchIndex(name)
-	base, ext := splitStemExt(name)
+	var base, ext string
+	if strings.Contains(name, ".") {
+		base, ext = splitStemExt(name)
+	} else {
+		base, ext = name, ""
+	}
 	if m == nil {
 		if len(ext) <= 4 {
 			return strings.ReplaceAll(base, ".", " ") + "." + ext

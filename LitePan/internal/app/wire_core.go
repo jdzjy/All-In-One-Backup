@@ -26,7 +26,7 @@ type coreBundle struct {
 	secret   []byte
 }
 
-func wireCore(ctx context.Context, cfg config.Config, logs *logx.Manager, st *storeBundle, discardCacheSnapshot bool) (*coreBundle, error) {
+func wireCore(ctx context.Context, cfg config.Config, logs *logx.Manager, st *storeBundle) (*coreBundle, error) {
 	bus := eventbus.New(logs.For(logx.ModuleSystem))
 	cacheSvc := cache.NewService(cache.Options{
 		MaxItems: st.settings.Int(settings.KeyCacheMaxItems),
@@ -50,9 +50,7 @@ func wireCore(ctx context.Context, cfg config.Config, logs *logx.Manager, st *st
 		return nil, fmt.Errorf("load auth accounts: %w", err)
 	}
 
-	if err := initCachePersistence(cacheSvc, st.settings, cfg.DataDir, discardCacheSnapshot); err != nil {
-		return nil, fmt.Errorf("init cache persistence: %w", err)
-	}
+	initCachePersistence(cacheSvc, st.settings, cfg.DataDir)
 
 	secret, err := secretkey.LoadOrCreate(cfg.DataDir)
 	if err != nil {

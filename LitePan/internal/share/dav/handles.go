@@ -4,12 +4,13 @@ import (
 	"context"
 	"io"
 	"os"
+
+	"litepan/internal/domain"
 )
 
 type dirHandle struct {
 	info    *nodeInfo
-	list    func() ([]os.FileInfo, error)
-	entries []os.FileInfo
+	entries []domain.FileItem
 	pos     int
 }
 
@@ -22,13 +23,6 @@ func (d *dirHandle) Write([]byte) (int, error) { return 0, os.ErrPermission }
 func (d *dirHandle) Seek(int64, int) (int64, error) { return 0, os.ErrInvalid }
 
 func (d *dirHandle) Readdir(count int) ([]os.FileInfo, error) {
-	if d.list != nil {
-		entries, err := d.list()
-		if err != nil {
-			return nil, err
-		}
-		d.entries, d.list = entries, nil
-	}
 	readAll := count <= 0
 	if d.pos >= len(d.entries) {
 		if readAll {
@@ -43,7 +37,10 @@ func (d *dirHandle) Readdir(count int) ([]os.FileInfo, error) {
 	if end > len(d.entries) {
 		end = len(d.entries)
 	}
-	out := d.entries[d.pos:end]
+	out := make([]os.FileInfo, 0, end-d.pos)
+	for _, it := range d.entries[d.pos:end] {
+		out = append(out, itemInfo(it))
+	}
 	d.pos = end
 	if !readAll && d.pos >= len(d.entries) {
 		return out, io.EOF

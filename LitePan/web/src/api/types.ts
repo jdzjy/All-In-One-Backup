@@ -83,7 +83,6 @@ export interface FileItem {
   size: number;
   is_dir: boolean;
   mod_time?: string;
-  id_kind?: "path";
 }
 
 export interface FileListResult {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -633,7 +632,7 @@ func (s *Service) ProbeStream(ctx context.Context, sourceAccountID, targetAccoun
 				}
 			} else {
 				var errMsg string
-				reuse, _, errMsg, _ = s.tryRapidUpload(ctx, targetAccountID, probeParentID, f.Name, methodID, fileHash, f.Size, 2)
+				reuse, _, errMsg = s.tryRapidUpload(ctx, targetAccountID, probeParentID, f.Name, methodID, fileHash, f.Size, 2)
 				probeErr = errMsg
 			}
 			if probeErr != "" {
@@ -711,7 +710,6 @@ func (s *Service) ExecuteStream(ctx context.Context, in ExecuteInput, emit func(
 			targetDriverType:  in.TargetDriverType,
 			targetDisplayPath: in.TargetDisplayPath,
 			conflict:          conflict,
-			keptDirs:          keptDirs,
 		})
 		results = append(results, item)
 		if item["mode"] == "relay" {
@@ -762,7 +760,6 @@ type executeFileInput struct {
 	targetDriverType  string
 	targetDisplayPath string
 	conflict          string
-	keptDirs          map[string]struct{}
 }
 
 func (s *Service) executeTransferFile(ctx context.Context, in executeFileInput) map[string]any {
@@ -805,12 +802,8 @@ func (s *Service) executeTransferFile(ctx context.Context, in executeFileInput) 
 		return transferItemResult(base, false, "skip", "", "缺少指纹")
 	}
 
-	reuse, fileID, rapidErr, rapidCause := s.tryRapidUpload(ctx, in.targetAccountID, folderID, f.Name, in.methodID, fileHash, f.Size, in.duplicate)
+	reuse, fileID, rapidErr := s.tryRapidUpload(ctx, in.targetAccountID, folderID, f.Name, in.methodID, fileHash, f.Size, in.duplicate)
 	if rapidErr != "" {
-		// 超时可能发生在网盘已经落盘之后，列表也可能尚未刷新；这次创建的目录不能按“空目录”递归清理。
-		if rapidUploadMayHaveLanded(rapidCause) {
-			markKeptDir(in.keptDirs, f.RelDir)
-		}
 		if in.fallback {
 			return s.fallbackTransferResult(ctx, in, base, rapidErr)
 		}
@@ -894,7 +887,7 @@ func transferItemResult(base map[string]any, success bool, mode, fileID, errMsg 
 	return base
 }
 
-func (s *Service) tryRapidUpload(ctx context.Context, targetAccountID int64, folderID, name, methodID, hash string, size int64, duplicate int) (reuse bool, fileID string, errMsg string, cause error) {
+func (s *Service) tryRapidUpload(ctx context.Context, targetAccountID int64, folderID, name, methodID, hash string, size int64, duplicate int) (reuse bool, fileID string, errMsg string) {
 	err := s.exec.Run(ctx, targetAccountID, func(drv driver.Driver) error {
 		uploader, err := driverexec.Require[driver.RapidUploader](drv)
 		if err != nil {
@@ -916,24 +909,9 @@ func (s *Service) tryRapidUpload(ctx context.Context, targetAccountID int64, fol
 		return nil
 	})
 	if err != nil {
-		return false, "", err.Error(), err
+		return false, "", err.Error()
 	}
-	return reuse, fileID, "", nil
-}
-
-func rapidUploadMayHaveLanded(err error) bool {
-	if err == nil {
-		return false
-	}
-	if ae, ok := domain.AsAppError(err); ok {
-		switch ae.Code {
-		case domain.CodeNotImplement, domain.CodeValidation, domain.CodeNotFound,
-			domain.CodePermissionDenied, domain.CodeAuthExpired, domain.CodeRateLimited:
-			return false
-		}
-	}
-	// 网络错误、超时和未识别的驱动响应都可能已落盘，保留本次创建的目标目录。
-	return true
+	return reuse, fileID, ""
 }
 
 func (s *Service) supportsRapidProbe(ctx context.Context, targetAccountID int64, methodID string) (bool, error) {
@@ -994,29 +972,37 @@ func markKeptDir(kept map[string]struct{}, relDir string) {
 }
 
 func (s *Service) cleanupCreatedDirs(ctx context.Context, accountID int64, created []createdTargetDir, kept map[string]struct{}) {
-	ordered := make([]createdTargetDir, 0, len(created))
-	for _, dir := range created {
-		if _, ok := kept[dir.RelDir]; ok {
-			continue
-		}
-		ordered = append(ordered, dir)
-	}
-	sort.SliceStable(ordered, func(i, j int) bool {
-		return strings.Count(ordered[i].RelDir, "/") > strings.Count(ordered[j].RelDir, "/")
-	})
-	for _, dir := range ordered {
-		items, err := s.files.List(ctx, accountID, dir.ID, true)
-		if err != nil {
-			s.log.Warn("检查未使用目录失败", "folder_id", dir.ID, "err", err)
-			continue
-		}
-		if len(items) > 0 {
-			continue
-		}
+	for _, dir := range removableCreatedRoots(created, kept) {
 		if err := s.files.DeleteFiles(ctx, accountID, []string{dir.ID}, dir.ParentID); err != nil {
 			s.log.Warn("清理未使用目录失败", "folder_id", dir.ID, "err", err)
 		}
 	}
+}
+
+func removableCreatedRoots(created []createdTargetDir, kept map[string]struct{}) []createdTargetDir {
+	createdByRel := make(map[string]createdTargetDir, len(created))
+	for _, dir := range created {
+		createdByRel[dir.RelDir] = dir
+	}
+	roots := make([]createdTargetDir, 0, len(created))
+	for _, dir := range created {
+		if _, ok := kept[dir.RelDir]; ok {
+			continue
+		}
+		parentRel := dir.RelDir
+		if index := strings.LastIndexByte(parentRel, '/'); index >= 0 {
+			parentRel = parentRel[:index]
+		} else {
+			parentRel = ""
+		}
+		if _, parentCreated := createdByRel[parentRel]; parentCreated {
+			if _, parentKept := kept[parentRel]; !parentKept {
+				continue
+			}
+		}
+		roots = append(roots, dir)
+	}
+	return roots
 }
 
 func EnsureTargetDir(

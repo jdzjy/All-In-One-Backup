@@ -1,5 +1,4 @@
 import { http } from "./client";
-import type { StrmRewriteResult } from "./strm";
 
 export interface StrmKeyInfo {
   name: string;
@@ -45,8 +44,7 @@ export interface ApiKeyInput {
 
 export interface RotateStrmKeyResult {
   strm_key: StrmKeyInfo;
-  key_rotated: boolean;
-  replace_result?: StrmRewriteResult;
+  replace_result?: { total: number; matched: number; updated: number };
 }
 
 export function fetchApiKeys() {

@@ -114,9 +114,6 @@ func (e *Executor) Apply() (map[string]any, error) {
 	if err := e.applyMetadataFollowers(); err != nil {
 		return nil, err
 	}
-	if err := e.applyTVRootMetaFollowers(); err != nil {
-		return nil, err
-	}
 	for _, action := range deleteActions {
 		if err := e.checkStop(); err != nil {
 			return nil, err
@@ -413,7 +410,6 @@ func (e *Executor) execSameDirRename(action *moplan.PlanAction) error {
 	if current.Name == action.TargetName {
 		action.Status = "skipped"
 		action.Error = "已是目标名"
-		action.ResolvedID = current.ID
 		action.ExecutedAt = nowStr()
 		return nil
 	}
@@ -438,9 +434,12 @@ func (e *Executor) execBatchMove(actions []*moplan.PlanAction, currentParent, ta
 			if isPathFileID(lookupID) {
 				lookupID = movedPathID(lookupID, targetParentID)
 			}
-			// 源文件缺失时只能凭 ID 确认已移入，避免接管目标中的同名旧文件。
-			check, checkErr := e.findItemInDir(targetParentID, lookupID, "", "")
-			if checkErr == nil && check != nil && check.ID != "" && !check.IsDir {
+			sourceHint, targetHint := action.SourceName, action.TargetName
+			if e.overwrite {
+				sourceHint, targetHint = "", ""
+			}
+			check, checkErr := e.findItemInDir(targetParentID, lookupID, sourceHint, targetHint)
+			if checkErr == nil && check != nil && !check.IsDir {
 				action.SourceID = check.ID
 				action.SourceParentID = targetParentID
 				valid = append(valid, action)
@@ -886,8 +885,10 @@ func ensureMeta(m map[string]any) map[string]any {
 }
 
 func metaStr(m map[string]any, key string) string {
-	value, _ := m[key].(string)
-	return value
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprint(m[key]))
 }
 
 func metaBool(m map[string]any, key string) bool {

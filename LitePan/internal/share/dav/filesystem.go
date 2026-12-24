@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"path"
 	"strings"
 
 	"golang.org/x/net/webdav"
@@ -62,34 +61,18 @@ func (fs *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm 
 	if write {
 		return fs.openUpload(ctx, name, flag)
 	}
-	state := currentPropfind(ctx)
-	if state != nil && state.children[name] != nil {
-		return &fileHandle{info: state.children[name]}, nil
-	}
 	node, err := fs.resolver.Resolve(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	info := fileInfoFromNode(node)
-	if !info.IsDir() {
-		return &fileHandle{info: info}, nil
-	}
-	// 读取目录属性时不列目录，只有 Readdir 才访问上游。
-	return &dirHandle{info: info, list: func() ([]os.FileInfo, error) {
+	if node.IsRoot || node.IsAccount || node.Item.IsDir {
 		items, err := fs.resolver.ListChildren(ctx, node)
 		if err != nil {
 			return nil, err
 		}
-		entries := make([]os.FileInfo, len(items))
-		for i, item := range items {
-			child := itemInfo(item)
-			entries[i] = child
-			if state != nil && state.children != nil {
-				state.children[path.Join(name, item.Name)] = child
-			}
-		}
-		return entries, nil
-	}}, nil
+		return &dirHandle{info: fileInfoFromNode(node), entries: items}, nil
+	}
+	return &fileHandle{info: fileInfoFromNode(node)}, nil
 }
 
 func (fs *FileSystem) RemoveAll(ctx context.Context, name string) error {
@@ -111,10 +94,6 @@ func (fs *FileSystem) RemoveAll(ctx context.Context, name string) error {
 }
 
 func (fs *FileSystem) Rename(ctx context.Context, oldName, newName string) error {
-	return fs.rename(ctx, oldName, newName, false)
-}
-
-func (fs *FileSystem) rename(ctx context.Context, oldName, newName string, overwrite bool) error {
 	oldParsed := ParseWebDAVPath(oldName)
 	newParsed := ParseWebDAVPath(newName)
 	if oldParsed.AccountName == "" || newParsed.AccountName == "" {
@@ -147,14 +126,19 @@ func (fs *FileSystem) rename(ctx context.Context, oldName, newName string, overw
 		targetParentID = dstParent.ID
 	}
 	sourceParentID := src.ParentID
-	_, err = fs.files.MoveAndRenameFile(ctx, src.Account.ID, src.Item, sourceParentID, targetParentID, dstName, overwrite)
-	return err
+	if sourceParentID == targetParentID {
+		return fs.files.RenameFile(ctx, src.Account.ID, src.Item.ID, dstName, sourceParentID)
+	}
+	if err := fs.files.MoveFiles(ctx, src.Account.ID, []string{src.Item.ID}, targetParentID, sourceParentID); err != nil {
+		return err
+	}
+	if dstName != src.Item.Name {
+		return fs.files.RenameFile(ctx, src.Account.ID, src.Item.ID, dstName, targetParentID)
+	}
+	return nil
 }
 
 func (fs *FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) {
-	if state := currentPropfind(ctx); state != nil && state.children[name] != nil {
-		return state.children[name], nil
-	}
 	parsed := ParseWebDAVPath(name)
 	if parsed.AccountName != "" && len(parsed.RelParts) > 0 {
 		if isMacOSMetadataPath(append([]string{parsed.AccountName}, parsed.RelParts...)) {

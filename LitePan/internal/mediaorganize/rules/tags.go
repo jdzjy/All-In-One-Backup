@@ -3,7 +3,6 @@ package rules
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -127,7 +126,14 @@ func absFloat(n float64) float64 {
 func MergeAlignedMediaTags(parsed ParsedMedia, defaults map[string]any) ParsedMedia {
 	m := parsed.ToMap()
 	for key, value := range defaults {
-		if !slices.Contains(MediaTagFields, key) {
+		found := false
+		for _, field := range MediaTagFields {
+			if field == key {
+				found = true
+				break
+			}
+		}
+		if !found {
 			continue
 		}
 		current := NormalizeMediaTagValue(key, m[key])
@@ -156,7 +162,13 @@ func BuildMediaInfoTags(parsed ParsedMedia, tagOrder []string) string {
 		if s == "" {
 			continue
 		}
-		if !slices.Contains(parts, s) {
+		if key == "frame_rate" {
+			if !containsStr(parts, s) {
+				parts = append(parts, s)
+			}
+			continue
+		}
+		if !containsStr(parts, s) {
 			parts = append(parts, s)
 		}
 	}
@@ -164,4 +176,13 @@ func BuildMediaInfoTags(parsed ParsedMedia, tagOrder []string) string {
 		return ""
 	}
 	return "[" + strings.Join(parts, " ") + "]"
+}
+
+func containsStr(list []string, s string) bool {
+	for _, item := range list {
+		if item == s {
+			return true
+		}
+	}
+	return false
 }

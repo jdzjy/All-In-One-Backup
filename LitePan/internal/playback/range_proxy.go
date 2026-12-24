@@ -42,10 +42,6 @@ type linkHolder struct {
 	generation     int64
 }
 
-func newLinkHolder(s *Service, link domain.DownloadInfo, accountID int64, fileID, ua string) *linkHolder {
-	return &linkHolder{svc: s, link: link, accountID: accountID, fileID: fileID, ua: ua, refreshLeft: 2}
-}
-
 func (lh *linkHolder) snapshot() domain.DownloadInfo {
 	lh.mu.Lock()
 	defer lh.mu.Unlock()
@@ -241,9 +237,6 @@ func (s *Service) pipeUpstreamRange(ctx context.Context, w io.Writer, lh *linkHo
 		}
 		if shouldRefreshUpstreamStatus(resp.StatusCode) {
 			resp.Body.Close()
-			if try == 1 {
-				return domain.Errorf(domain.CodeDriverError, "上游临时地址刷新后仍不可用：HTTP %d", resp.StatusCode)
-			}
 			newLink, refreshed, rerr := lh.refreshAfterFailure(ctx, link, resp.StatusCode)
 			if rerr != nil {
 				return rerr

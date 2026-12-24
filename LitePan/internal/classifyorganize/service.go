@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,12 +60,19 @@ func New(settingsSvc *settings.Service) *Service {
 }
 
 func (s *Service) Available() bool {
-	_, _, ok := s.enabledConfig()
-	return ok
+	if s == nil || s.settings == nil || !s.settings.Bool(settings.KeyMOClassificationEnabled) {
+		return false
+	}
+	_, err := normalizeConfig(s.Config())
+	return err == nil
 }
 
 func (s *Service) Classify(ctx context.Context, req classification.Request) (classification.Decision, error) {
-	_, tpl, ok := s.enabledConfig()
+	if !s.Available() {
+		return classification.Decision{}, classification.ErrUnavailable
+	}
+	cfg := s.Config()
+	tpl, ok := findTemplate(cfg, cfg.SelectedTemplate)
 	if !ok {
 		return classification.Decision{}, classification.ErrUnavailable
 	}
@@ -447,8 +452,8 @@ func (s *Service) loadDetail(ctx context.Context, loader classification.DetailLo
 	if err := json.Unmarshal(payload, &raw); err != nil {
 		return nil, err
 	}
-	if raw == nil || !matchesTMDBDetailID(raw, tmdbID) {
-		return nil, fmt.Errorf("TMDB detail 响应影片标识无效")
+	if raw == nil || strings.TrimSpace(fmt.Sprint(raw["id"])) == "" {
+		return nil, fmt.Errorf("TMDB detail 响应缺少影片标识")
 	}
 	s.mu.Lock()
 	if len(s.cache) >= maxDetailCache {
@@ -467,36 +472,4 @@ func (s *Service) loadDetail(ctx context.Context, loader classification.DetailLo
 	s.cache[key] = detailCacheEntry{raw: raw, expiresAt: now.Add(detailCacheTTL)}
 	s.mu.Unlock()
 	return raw, nil
-}
-
-func matchesTMDBDetailID(raw map[string]any, requested string) bool {
-	want, err := strconv.ParseInt(strings.TrimSpace(requested), 10, 64)
-	if err != nil || want <= 0 {
-		return false
-	}
-	var got int64
-	switch value := raw["id"].(type) {
-	case float64:
-		if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) || value <= 0 || value >= 1<<63 {
-			return false
-		}
-		got = int64(value)
-	case json.Number:
-		got, err = value.Int64()
-		if err != nil {
-			return false
-		}
-	case int:
-		got = int64(value)
-	case int64:
-		got = value
-	case string:
-		got, err = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-		if err != nil {
-			return false
-		}
-	default:
-		return false
-	}
-	return got > 0 && got == want
 }

@@ -173,9 +173,9 @@ func sanitizeAccountState(state AccountState) AccountState {
 	}
 	seen := make(map[string]struct{}, len(state.Items))
 	for _, item := range state.Items {
-		id := item.ID
+		id := strings.TrimSpace(item.ID)
 		name := strings.TrimSpace(item.Name)
-		if strings.TrimSpace(id) == "" || name == "" {
+		if id == "" || name == "" {
 			continue
 		}
 		if _, ok := seen[id]; ok {
@@ -188,7 +188,7 @@ func sanitizeAccountState(state AccountState) AccountState {
 				continue
 			}
 			crumbs = append(crumbs, Crumb{
-				ID:   crumb.ID,
+				ID:   strings.TrimSpace(crumb.ID),
 				Name: crumbName,
 			})
 		}

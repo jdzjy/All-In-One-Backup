@@ -7,11 +7,13 @@ const (
 	MaxReasonableSeason       = 99
 )
 
-var DefaultMediaTagOrder = []string{
+var MediaTagFields = []string{
 	"screen_size", "frame_rate", "video_codec", "audio_codec", "audio_channels",
 }
 
-var MediaTagFields = DefaultMediaTagOrder
+var DefaultMediaTagOrder = []string{
+	"screen_size", "frame_rate", "video_codec", "audio_codec", "audio_channels",
+}
 
 var GenericMediaDirNames = map[string]struct{}{
 	"电影": {}, "影片": {}, "movie": {}, "movies": {},

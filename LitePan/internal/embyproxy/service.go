@@ -81,36 +81,33 @@ type Options struct {
 }
 
 type Config struct {
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	EmbyURL              string `json:"emby_url"`
-	APIKey               string `json:"api_key"`
-	Port                 string `json:"proxy_port"`
-	DirectSTRMClients    string `json:"direct_strm_clients"`
-	AllowConnectExchange bool   `json:"allow_connect_exchange"`
-	ProxyURL             string `json:"proxy_url"`
-	Running              bool   `json:"running"`
-	LastError            string `json:"last_error,omitempty"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	EmbyURL           string `json:"emby_url"`
+	APIKey            string `json:"api_key"`
+	Port              string `json:"proxy_port"`
+	DirectSTRMClients string `json:"direct_strm_clients"`
+	ProxyURL          string `json:"proxy_url"`
+	Running           bool   `json:"running"`
+	LastError         string `json:"last_error,omitempty"`
 }
 
 type storedConfig struct {
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	EmbyURL              string `json:"emby_url"`
-	APIKey               string `json:"api_key"`
-	Port                 string `json:"proxy_port"`
-	DirectSTRMClients    string `json:"direct_strm_clients,omitempty"`
-	AllowConnectExchange bool   `json:"allow_connect_exchange,omitempty"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	EmbyURL           string `json:"emby_url"`
+	APIKey            string `json:"api_key"`
+	Port              string `json:"proxy_port"`
+	DirectSTRMClients string `json:"direct_strm_clients,omitempty"`
 }
 
 type UpdateRequest struct {
-	ID                   string                   `json:"id"`
-	Name                 string                   `json:"name"`
-	EmbyURL              string                   `json:"emby_url"`
-	APIKey               string                   `json:"api_key"`
-	Port                 jsonvalue.FlexibleString `json:"proxy_port"`
-	DirectSTRMClients    string                   `json:"direct_strm_clients"`
-	AllowConnectExchange bool                     `json:"allow_connect_exchange"`
+	ID                string                   `json:"id"`
+	Name              string                   `json:"name"`
+	EmbyURL           string                   `json:"emby_url"`
+	APIKey            string                   `json:"api_key"`
+	Port              jsonvalue.FlexibleString `json:"proxy_port"`
+	DirectSTRMClients string                   `json:"direct_strm_clients"`
 }
 
 type State struct {
@@ -262,7 +259,7 @@ func storedConfigs(configs []Config) []storedConfig {
 	for _, cfg := range configs {
 		out = append(out, storedConfig{
 			ID: cfg.ID, Name: cfg.Name, EmbyURL: cfg.EmbyURL, APIKey: cfg.APIKey, Port: cfg.Port,
-			DirectSTRMClients: cfg.DirectSTRMClients, AllowConnectExchange: cfg.AllowConnectExchange,
+			DirectSTRMClients: cfg.DirectSTRMClients,
 		})
 	}
 	return out
@@ -565,13 +562,12 @@ func ConfigFromUpdate(in UpdateRequest) (Config, error) {
 		return Config{}, err
 	}
 	return Config{
-		ID:                   strings.TrimSpace(in.ID),
-		Name:                 name,
-		EmbyURL:              embyURL,
-		APIKey:               strings.TrimSpace(in.APIKey),
-		Port:                 port,
-		DirectSTRMClients:    proxybase.NormalizeClientKeywords(in.DirectSTRMClients),
-		AllowConnectExchange: in.AllowConnectExchange,
+		ID:                strings.TrimSpace(in.ID),
+		Name:              name,
+		EmbyURL:           embyURL,
+		APIKey:            strings.TrimSpace(in.APIKey),
+		Port:              port,
+		DirectSTRMClients: proxybase.NormalizeClientKeywords(in.DirectSTRMClients),
 	}, nil
 }
 
@@ -735,7 +731,12 @@ func (s *Service) resolveConfig(id string) (Config, error) {
 }
 
 func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
-	s.handleConfig("", w, r)
+	cfg, err := s.resolveConfig("")
+	if err != nil {
+		http.Error(w, "Emby proxy is not configured", http.StatusNotFound)
+		return
+	}
+	s.handleWithConfig(cfg, w, r)
 }
 
 func (s *Service) handleConfig(configID string, w http.ResponseWriter, r *http.Request) {
@@ -756,18 +757,12 @@ func (s *Service) handleWithConfig(cfg Config, w http.ResponseWriter, r *http.Re
 		http.Error(w, "Emby proxy is not enabled", http.StatusNotFound)
 		return
 	}
-	// Emby Connect 的 /Connect/Exchange 会换取登录会话；反代端口经公网暴露时
-	// 默认阻断。需要时可在该反代配置中显式允许。
-	if !cfg.AllowConnectExchange && isConnectExchangePath(r.URL.Path) {
-		http.Error(w, "Emby Connect 登录交换已禁用", http.StatusForbidden)
-		return
-	}
 	// WebSocket 等升级请求走 101 隧道，普通转发会剥掉 Upgrade 头、握手必然失败。
 	if proxybase.IsUpgradeRequest(r) {
 		s.proxyUpgrade(w, r, cfg)
 		return
 	}
-	fullPath := strings.TrimPrefix(proxybase.CleanRequestPath(r.URL.Path), "/")
+	fullPath := strings.TrimPrefix(r.URL.Path, "/")
 	if videoStreamPathRE.MatchString(fullPath) {
 		s.redirectSTRMStream(w, r, cfg, fullPath)
 		return
@@ -783,18 +778,9 @@ func (s *Service) handleWithConfig(cfg Config, w http.ResponseWriter, r *http.Re
 	s.proxyRequest(w, r, cfg, fullPath)
 }
 
-func isConnectExchangePath(rawPath string) bool {
-	clean := proxybase.CleanRequestPath(rawPath)
-	if parsed, err := url.Parse(clean); err == nil {
-		clean = parsed.Path
-	}
-	path := strings.Trim(path.Clean("/"+strings.TrimPrefix(clean, "/")), "/")
-	return strings.EqualFold(path, "Connect/Exchange") || strings.EqualFold(path, "emby/Connect/Exchange")
-}
-
 // proxyUpgrade 把 WebSocket 等升级请求隧道到上游 Emby（101 后双向转发）。
 func (s *Service) proxyUpgrade(w http.ResponseWriter, r *http.Request, cfg Config) {
-	target, err := targetURL(cfg, strings.TrimPrefix(proxybase.CleanRequestPath(r.URL.Path), "/"), r.URL.RawQuery)
+	target, err := targetURL(cfg, strings.TrimPrefix(r.URL.Path, "/"), r.URL.RawQuery)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -922,7 +908,10 @@ func isExpectedClientDisconnect(ctx context.Context, err error) bool {
 }
 
 func embyMediaSourceCacheKey(cfg Config, mediaSourceID string) string {
-	serverKey := strings.TrimSpace(cfg.ID) + "\x00" + strings.TrimRight(strings.TrimSpace(cfg.EmbyURL), "/")
+	serverKey := strings.TrimSpace(cfg.ID)
+	if serverKey == "" {
+		serverKey = strings.TrimRight(strings.TrimSpace(cfg.EmbyURL), "/")
+	}
 	return serverKey + "\x00" + stripMediaSourcePrefix(strings.TrimSpace(mediaSourceID))
 }
 

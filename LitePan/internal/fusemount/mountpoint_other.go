@@ -8,28 +8,20 @@ import (
 )
 
 func reclaimMountPoint(mountPoint string) error {
-	mountPoint = filepath.Clean(mountPoint)
-	if mountPoint == "" || mountPoint == "/" {
-		return nil
-	}
-	return removeEmptyMountPointDir(mountPoint)
+	return forceReleaseMountPoint(mountPoint)
 }
 
-func forceReleaseMountPoint(mountPoint, _ string, _ int64) error {
+func forceReleaseMountPoint(mountPoint string) error {
 	_ = mountPoint
 	return nil
 }
 
-func checkMountPointOwner(string, string, int64) error {
-	return nil
-}
-
 func removeMountPointDir(mountPoint string) error {
-	return reclaimMountPoint(mountPoint)
-}
-
-func removeEmptyDir(path string) error {
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	mountPoint = filepath.Clean(mountPoint)
+	if err := os.Remove(mountPoint); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return err
 	}
 	return nil

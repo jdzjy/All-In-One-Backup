@@ -5,7 +5,6 @@ import { publicApi } from "@/api/public";
 import { driversApi } from "@/api/drivers";
 import { useAuthStore } from "@/stores/auth";
 import { useDeveloperUnlock } from "@/composables/useDeveloperUnlock";
-import { toast } from "@/composables/useToast";
 import type { Account, AccountPayload, DriverInfo } from "@/api/types";
 
 export const useAccountsStore = defineStore("accounts", () => {
@@ -54,15 +53,8 @@ export const useAccountsStore = defineStore("accounts", () => {
   }
 
   async function remove(id: number) {
-    try {
-      const result = await accountsApi.remove(id);
-      if (result.warnings?.length) {
-        toast.warning(`账号已删除，但部分关联清理失败：${result.warnings.join("；")}`);
-      }
-    } finally {
-      // 数据库删除已提交但后续清理失败时也会返回错误；刷新一次，避免界面保留已删除账号。
-      await loadAccounts();
-    }
+    await accountsApi.remove(id);
+    await loadAccounts();
   }
 
   async function toggle(id: number) {

@@ -69,11 +69,10 @@ func (d *Driver) rootPath() string {
 }
 
 func (d *Driver) normalizePath(path string) string {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" || trimmed == "0" || trimmed == "/" {
+	p := strings.TrimSpace(path)
+	if p == "" || p == "0" || p == "/" {
 		return d.rootPath()
 	}
-	p := path
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
@@ -99,7 +98,7 @@ func (d *Driver) parentPath(path string) string {
 
 func (d *Driver) childPath(parent, name string) string {
 	p := d.normalizePath(parent)
-	n := strings.Trim(name, "/")
+	n := strings.Trim(strings.TrimSpace(name), "/")
 	if p == "/" {
 		return "/" + n
 	}

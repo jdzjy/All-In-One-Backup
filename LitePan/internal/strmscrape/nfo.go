@@ -226,6 +226,10 @@ func seasonPosterPath(showDir string, season int) string {
 	return filepath.Join(showDir, fmt.Sprintf("season%02d-poster.jpg", season))
 }
 
+func listLocalSeasonNumbers(showDir string) []int {
+	return seasonNumbersFromDirs(listLocalSeasonDirs(showDir))
+}
+
 func seasonNumbersFromDirs(dirs []seasonDir) []int {
 	seen := map[int]struct{}{}
 	var out []int

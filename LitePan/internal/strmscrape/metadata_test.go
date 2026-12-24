@@ -480,7 +480,7 @@ func TestReadWorkDetailUsesLocalSeasonAndArtwork(t *testing.T) {
 	defer root.Close()
 	item := Item{ID: pathToItemID(work), RelDir: work, MediaType: MediaTypeTV, HasNFO: true}
 	season := 2
-	got, err := readWorkDetail(t.Context(), root, Scope{StrmTaskID: 1}, item, &season, "")
+	got, err := readWorkDetail(t.Context(), root, 1, item, &season, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +572,7 @@ func TestWorkDetailReturnsPlayableMovieVersions(t *testing.T) {
 		if err := root.WriteFile(filepath.Join(title, file.name+".strm"), []byte(file.link), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, err := readWorkDetail(t.Context(), root, Scope{StrmTaskID: 1}, item, nil, "")
+		got, err := readWorkDetail(t.Context(), root, 1, item, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}

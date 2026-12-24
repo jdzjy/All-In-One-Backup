@@ -97,8 +97,9 @@ func translateError(msg string) string {
 }
 
 func uploadEntryName(name string) string {
-	if strings.TrimSpace(name) == "" {
-		return ""
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return name
 	}
 	name = strings.ReplaceAll(name, "\\", "/")
 	if i := strings.LastIndex(name, "/"); i >= 0 {

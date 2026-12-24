@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 
 	"litepan/internal/cache"
 	"litepan/internal/core/driverexec"
@@ -48,7 +47,10 @@ func (s *Service) SetLogger(log *slog.Logger) {
 	s.log = log
 }
 
-// logAction 记录最终播放方式和客户端。直链含签名，只记录主机名。
+// logAction 在 debug 级别记录本次播放的交付方式。
+// 「交给播放层处理」不等于「由 LitePan 中转字节」：是否 302 取决于账号的下载模式，
+// 排查播放问题时必须能看到最终动作。只记目标 host，直链里带签名/token，不能进日志。
+// user_agent 用于分辨是哪个播放器回来取的流（直读约定下这一步是否发生是分水岭）。
 func (s *Service) logAction(action string, mode domain.DownloadMode, rawURL string, r *http.Request) {
 	if s == nil || s.log == nil {
 		return
@@ -123,8 +125,7 @@ func (s *Service) Resolve(ctx context.Context, accountID int64, fileID, ua strin
 		return res, nil
 	}
 
-	epoch := s.cache.Epoch()
-	raw, err := s.cache.Coalesce(ctx, key+"\x00"+strconv.FormatUint(epoch, 10), func(callCtx context.Context) (any, error) {
+	res, err := cache.CoalesceAs[Resolved](ctx, s.cache, key, func(callCtx context.Context) (Resolved, error) {
 		if !refresh {
 			if cached, ok := cache.GetAs[Resolved](s.cache, key); ok {
 				return cached, nil
@@ -138,15 +139,11 @@ func (s *Service) Resolve(ctx context.Context, accountID int64, fileID, ua strin
 		if ttl <= 0 {
 			ttl = defaultLinkTTL
 		}
-		s.cache.SetAtEpoch(key, fresh, ttl, epoch)
+		cache.SetAs(s.cache, key, fresh, ttl)
 		return fresh, nil
 	})
 	if err != nil {
 		return Resolved{}, err
-	}
-	res, ok := raw.(Resolved)
-	if !ok {
-		return Resolved{}, domain.Errorf(domain.CodeInternal, "下载直链缓存值类型异常")
 	}
 	return res, nil
 }
@@ -192,27 +189,18 @@ func (s *Service) resolveFresh(ctx context.Context, accountID int64, fileID, ua 
 		if file.Name == "" && link.FileName != "" {
 			file.Name = link.FileName
 		}
-		needFileInfo := file.Name == "" || file.Size <= 0
-		if needFileInfo || file.ModTime.IsZero() {
+		if file.Name == "" || file.Size <= 0 {
 			if info, ok := drv.(driver.InfoGetter); ok {
 				got, err := info.GetFileInfo(ctx, fileID)
 				if err != nil {
-					if needFileInfo {
-						return err
-					}
-				} else if needFileInfo {
-					file = *got
-					if file.Size <= 0 && link.Size > 0 {
-						file.Size = link.Size
-					}
-					if file.Name == "" && link.FileName != "" {
-						file.Name = link.FileName
-					}
-				} else {
-					file.ModTime = got.ModTime
-					if len(file.Hash) == 0 {
-						file.Hash = got.Hash
-					}
+					return err
+				}
+				file = *got
+				if file.Size <= 0 && link.Size > 0 {
+					file.Size = link.Size
+				}
+				if file.Name == "" && link.FileName != "" {
+					file.Name = link.FileName
 				}
 			}
 		}

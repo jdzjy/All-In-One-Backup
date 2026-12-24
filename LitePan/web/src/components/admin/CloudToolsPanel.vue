@@ -12,10 +12,12 @@ import { useSettingsLoad } from "@/composables/useSettingsLoad";
 import AppButton from "@/components/base/AppButton.vue";
 import AIToolCard from "@/components/admin/AIToolCard.vue";
 import ClassificationToolCard from "@/components/admin/ClassificationToolCard.vue";
+import CleanupToolCard from "@/components/admin/CleanupToolCard.vue";
+import CoverExtractToolCard from "@/components/admin/CoverExtractToolCard.vue";
 import ToolCard from "@/components/admin/ToolCard.vue";
+import LocalUploadToolCard from "@/components/admin/LocalUploadToolCard.vue";
 import ProxyToolsPanel from "@/components/admin/ProxyToolsPanel.vue";
 import QuarkTVToolCard from "@/components/admin/QuarkTVToolCard.vue";
-import PluginManagerPanel from "@/components/admin/PluginManagerPanel.vue";
 import StrmDeleteToolCard from "@/components/admin/StrmDeleteToolCard.vue";
 import SvgIcon from "@/components/icons/SvgIcon.vue";
 
@@ -26,15 +28,14 @@ const { runLoad } = useSettingsLoad();
 
 const searchQuery = ref("");
 const searchInputRef = ref<HTMLInputElement | null>(null);
-const pluginMatchCount = ref(0);
-const cardTitles = ["Emby/Jellyfin 反代", "飞牛影视反代", "115 STRM 增强", "夸克 STRM 接管", "AI 辅助识别", "目录整理分类", "从服务器上传", "视频海报生成", "STRM 删除监控"];
+const cardTitles = ["Emby/Jellyfin 反代", "飞牛影视反代", "115 STRM 增强", "夸克 STRM 接管", "AI 辅助识别", "目录整理分类", "从服务器上传", "垃圾清理工具", "视频海报生成", "STRM 删除监控"];
 
 function matches(title: string) {
   return containsQuery(title, searchQuery.value);
 }
 
 const activeQuery = computed(() => searchQuery.value.trim());
-const hasMatch = computed(() => !activeQuery.value || cardTitles.some((title) => matches(title)) || pluginMatchCount.value > 0);
+const hasMatch = computed(() => !activeQuery.value || cardTitles.some((title) => matches(title)));
 
 // 收起搜索框时保留筛选。
 function closeSearch() {
@@ -120,7 +121,7 @@ async function clearCache() {
     <div v-if="searchOpen" class="tool-search">
       <div class="tool-search__mask" @click="closeSearch" />
       <div class="tool-search__box">
-        <input ref="searchInputRef" v-model="searchQuery" placeholder="搜索内置工具或外部插件" @keydown.esc="closeSearch" />
+        <input ref="searchInputRef" v-model="searchQuery" placeholder="搜索工具，如：飞牛、Emby、Jellyfin、反代" @keydown.esc="closeSearch" />
         <button type="button" aria-label="关闭搜索" @click="closeSearch"><SvgIcon name="xmark" :size="14" /></button>
       </div>
     </div>
@@ -173,9 +174,13 @@ async function clearCache() {
 
       <ClassificationToolCard :search-query="searchQuery" />
 
-      <StrmDeleteToolCard :search-query="searchQuery" />
+      <LocalUploadToolCard :search-query="searchQuery" />
 
-      <PluginManagerPanel embedded :search-query="searchQuery" @match-count="pluginMatchCount = $event" />
+      <CleanupToolCard :search-query="searchQuery" />
+
+      <CoverExtractToolCard :search-query="searchQuery" />
+
+      <StrmDeleteToolCard :search-query="searchQuery" />
     </div>
     <div v-if="!hasMatch" class="tool-search__empty">没有找到相关工具</div>
   </div>

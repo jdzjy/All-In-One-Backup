@@ -99,10 +99,6 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!authStore.isAdmin) return false;
     const accountId = currentAccountId.value;
     if (accountId == null) return false;
-    if (favoritesAccountId.value !== accountId) {
-      if (!opts?.silent) toast.error("收藏夹尚未加载成功，请重试");
-      return false;
-    }
     const operationSeq = ++favoritesStateSeq;
     const prevItems = favorites.value;
     const prevOpen = favoritesOpen.value;
@@ -141,14 +137,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function toggleFavoritesOpen() {
-    const accountId = currentAccountId.value;
-    if (accountId == null) return;
-    const wantOpen = favoritesAccountId.value === accountId ? !favoritesOpen.value : true;
-    if (favoritesAccountId.value !== accountId) {
-      await loadFavorites(accountId);
-      if (favoritesAccountId.value !== accountId) return;
-    }
-    await setFavoritesOpen(wantOpen);
+    await setFavoritesOpen(!favoritesOpen.value);
   }
 
   async function addCurrentDirectoryFavorite(customName?: string) {

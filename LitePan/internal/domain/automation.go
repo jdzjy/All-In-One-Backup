@@ -20,7 +20,6 @@ const (
 	AutomationTriggerWebhook           = "webhook"
 	AutomationTriggerOfflineDownload   = "offline_download"
 	AutomationTriggerOrganizeCompleted = "organize_completed"
-	AutomationTriggerStrmUpdated       = "strm_updated"
 
 	AutomationActionOrganize              = "organize"
 	AutomationActionStrm                  = "strm"
@@ -31,7 +30,6 @@ const (
 	AutomationActionEmbyCompleteMediaInfo = "emby_complete_media_info"
 	AutomationActionFnosScan              = "fnos_scan"
 	AutomationActionFnosRefreshMetadata   = "fnos_refresh_metadata"
-	AutomationActionFnosCompleteMediaInfo = "fnos_complete_media_info"
 
 	AutomationConditionAlways      = "always"
 	AutomationConditionPrevSuccess = "prev_success"

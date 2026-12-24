@@ -324,15 +324,9 @@ export function saveStrmSettings(body: Partial<Record<keyof StrmSettings, string
   return http.put<StrmSettings>("/admin/strm/settings", payload);
 }
 
-export interface StrmRewriteResult {
+export interface ReplaceStrmBaseURLResult {
   total: number;
-  matched: number;
   updated: number;
-  failed: number;
-  failed_paths?: string[];
-}
-
-export interface ReplaceStrmBaseURLResult extends StrmRewriteResult {
   base_url: string;
 }
 

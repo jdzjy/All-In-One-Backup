@@ -115,7 +115,8 @@ func (s *Service) ApplyNameAlign(ctx context.Context, in NameAlignApplyInput) (*
 
 	selectedSet := make(map[string]struct{}, len(in.SelectedFileIDs))
 	for _, id := range in.SelectedFileIDs {
-		if strings.TrimSpace(id) != "" {
+		id = strings.TrimSpace(id)
+		if id != "" {
 			selectedSet[id] = struct{}{}
 		}
 	}
@@ -271,7 +272,7 @@ func (s *Service) buildNameAlignPreview(ctx context.Context, in NameAlignPreview
 	sampleCandidates = uniqueNameAlignSampleCandidates(sampleCandidates)
 
 	chosen := sampleCandidates[0]
-	if sampleID := in.SampleFileID; strings.TrimSpace(sampleID) != "" {
+	if sampleID := strings.TrimSpace(in.SampleFileID); sampleID != "" {
 		found := false
 		for _, item := range sampleCandidates {
 			if item.item.ID == sampleID {

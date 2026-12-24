@@ -1,9 +1,9 @@
 import { http } from "./client";
 
-export type AutomationTriggerType = "daily" | "interval" | "advanced" | "webhook" | "offline_download" | "organize_completed" | "strm_updated";
+export type AutomationTriggerType = "daily" | "interval" | "advanced" | "webhook" | "offline_download" | "organize_completed";
 export type AutomationStatus = "running" | "paused";
 export type AutomationCondition = "always" | "prev_success" | "prev_failed";
-export type AutomationActionType = "cache_clear" | "organize" | "strm" | "strm_scrape" | "delay" | "emby_refresh" | "emby_complete_media_info" | "fnos_scan" | "fnos_refresh_metadata" | "fnos_complete_media_info";
+export type AutomationActionType = "cache_clear" | "organize" | "strm" | "strm_scrape" | "delay" | "emby_refresh" | "emby_complete_media_info" | "fnos_scan" | "fnos_refresh_metadata";
 
 export interface AutomationAction {
   id: string;
@@ -168,16 +168,8 @@ export function runAutomationRule(id: number) {
   return http.post<{ submitted: boolean; rule_id: number; trigger_source: string }>(`/admin/automation/rules/${id}/run`, {});
 }
 
-export function validateAutomationRule(
-  actions: AutomationAction[],
-  triggerType: AutomationTriggerType | "" = "",
-  triggerConfig: Record<string, unknown> = {},
-) {
-  return http.post<AutomationValidationResult>("/admin/automation/validate", {
-    actions,
-    trigger_type: triggerType,
-    trigger_config: triggerConfig,
-  });
+export function validateAutomationRule(actions: AutomationAction[]) {
+  return http.post<AutomationValidationResult>("/admin/automation/validate", { actions });
 }
 
 export function fetchAutomationRuns(ruleId?: number, limit = 20) {

@@ -124,14 +124,14 @@ func scanDisplayPath(relPath string) string {
 
 func (s *scanner) listDir(ctx context.Context, accountID int64, parentID string) ([]domain.FileItem, bool, error) {
 	parentID = cache.NormalizeDirParentID(parentID)
-	if s.cache != nil && s.files != nil {
+	if s.shouldRefresh(ctx, accountID, parentID) {
+		items, err := s.files.List(ctx, accountID, parentID, false)
+		return items, true, err
+	}
+	if s.cache != nil {
 		key := cache.DirKey(accountID, parentID)
 		if items, ok := cache.GetAs[cache.DirList](s.cache, key); ok {
-			if !s.shouldRefresh(ctx, accountID, parentID) {
-				return items, false, nil
-			}
-			items, err := s.files.List(ctx, accountID, parentID, true)
-			return items, true, err
+			return items, false, nil
 		}
 	}
 	items, err := s.files.List(ctx, accountID, parentID, false)
@@ -151,13 +151,9 @@ func (s *scanner) shouldRefresh(ctx context.Context, accountID int64, parentID s
 	if !ok {
 		return true
 	}
-	return rem < refreshWindow(ttl)
-}
-
-func refreshWindow(ttl time.Duration) time.Duration {
-	window := ttl / 5
-	if window > 2*time.Minute {
-		return 2 * time.Minute
+	threshold := ttl / 5
+	if threshold < 2*time.Minute {
+		threshold = 2 * time.Minute
 	}
-	return window
+	return rem < threshold
 }

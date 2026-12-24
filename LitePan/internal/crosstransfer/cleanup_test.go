@@ -16,63 +16,23 @@ import (
 	"litepan/internal/upload"
 )
 
-func TestCleanupCreatedDirsSkipsNonEmptyDirectory(t *testing.T) {
-	drv := newCleanupDriver()
-	service := newCleanupService(t, drv)
-	ctx := context.Background()
-	var created []createdTargetDir
-	if _, err := EnsureTargetDir(ctx, service.files, 1, "root", "A/B", map[string]string{}, &created); err != nil {
-		t.Fatal(err)
+func TestRemovableCreatedRoots(t *testing.T) {
+	created := []createdTargetDir{
+		{ID: "a", ParentID: "root", RelDir: "A"},
+		{ID: "b", ParentID: "a", RelDir: "A/B"},
+		{ID: "c", ParentID: "a", RelDir: "A/C"},
 	}
-	if len(created) != 2 {
-		t.Fatalf("应创建两层目录，实际 %#v", created)
-	}
-	drv.children[created[1].ID] = append(drv.children[created[1].ID], domain.FileItem{ID: "foreign", Name: "foreign.txt"})
 
-	service.cleanupCreatedDirs(ctx, 1, created, nil)
+	allUnused := removableCreatedRoots(created, nil)
+	if len(allUnused) != 1 || allUnused[0].ID != "a" {
+		t.Fatalf("全部未命中时应只删除最上层目录，得到 %#v", allUnused)
+	}
 
-	items, err := drv.ListFiles(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 1 || items[0].ID != created[0].ID {
-		t.Fatalf("含外部文件的目录应整体保留，根目录剩余 %#v", items)
-	}
-	if len(drv.children[created[1].ID]) != 1 || drv.children[created[1].ID][0].ID != "foreign" {
-		t.Fatalf("非空子目录及其内容不应被删除：%#v", drv.children[created[1].ID])
-	}
-}
-
-func TestCleanupCreatedDirsKeepsUsedBranch(t *testing.T) {
-	drv := newCleanupDriver()
-	service := newCleanupService(t, drv)
-	ctx := context.Background()
-	var created []createdTargetDir
-	cache := map[string]string{}
-	if _, err := EnsureTargetDir(ctx, service.files, 1, "root", "A/B", cache, &created); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := EnsureTargetDir(ctx, service.files, 1, "root", "A/C", cache, &created); err != nil {
-		t.Fatal(err)
-	}
 	kept := map[string]struct{}{}
 	markKeptDir(kept, "A/B")
-
-	service.cleanupCreatedDirs(ctx, 1, created, kept)
-
-	root, err := drv.ListFiles(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(root) != 1 || root[0].ID != created[0].ID {
-		t.Fatalf("已使用分支的父目录应保留，实际 %#v", root)
-	}
-	children, err := drv.ListFiles(ctx, created[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(children) != 1 || children[0].ID != created[1].ID {
-		t.Fatalf("只应清理未使用的同级目录，实际 %#v", children)
+	partlyUsed := removableCreatedRoots(created, kept)
+	if len(partlyUsed) != 1 || partlyUsed[0].ID != "c" {
+		t.Fatalf("部分命中时应保留成功分支，只删除未使用分支，得到 %#v", partlyUsed)
 	}
 }
 
@@ -104,34 +64,6 @@ func TestExecuteCleansCreatedDirsWhenStreamStops(t *testing.T) {
 	}
 	if items, listErr := drv.ListFiles(context.Background(), "root"); listErr != nil || len(items) != 0 {
 		t.Fatalf("流中断后不应残留本次创建的目录，items=%#v err=%v", items, listErr)
-	}
-}
-
-// 秒传超时可能已经写入文件，但随后列表仍返回空；这时不能把新建目录当作未使用目录递归清理。
-func TestExecuteKeepsCreatedDirsAfterRapidUploadError(t *testing.T) {
-	drv := &staleRapidErrorDriver{cleanupDriver: newCleanupDriver()}
-	service := newCleanupService(t, drv)
-	err := service.ExecuteStream(context.Background(), ExecuteInput{
-		TargetAccountID: 1,
-		TargetParentID:  "root",
-		MethodID:        "md5",
-		Files: []TransferFile{{
-			RelPath: "A/file.bin",
-			RelDir:  "A",
-			Name:    "file.bin",
-			Size:    1,
-			Hash:    "11111111111111111111111111111111",
-		}},
-	}, func(StreamEvent) error { return nil })
-	if err != nil {
-		t.Fatalf("秒传单项失败不应成为整个流错误：%v", err)
-	}
-	root := drv.children[""]
-	if len(root) != 1 || !root[0].IsDir {
-		t.Fatalf("创建的目标目录应保留：root=%#v", root)
-	}
-	if got := drv.children[root[0].ID]; len(got) != 1 || got[0].Name != "file.bin" {
-		t.Fatalf("超时后已落盘的文件不应被清理：%#v", got)
 	}
 }
 
@@ -202,14 +134,14 @@ func TestExecuteRapidUploadInvalidatesTargetDirCache(t *testing.T) {
 	service := New(Options{Exec: exec, Files: files})
 
 	// 先把空目录缓存住，模拟前端进入目标目录后再执行秒传。
-	items, err := files.List(context.Background(), 1, "folder-1", false)
+	items, err := files.List(context.Background(), 1, "root", false)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("预热目标目录缓存失败 items=%#v err=%v", items, err)
 	}
 
 	err = service.ExecuteStream(context.Background(), ExecuteInput{
 		TargetAccountID: 1,
-		TargetParentID:  "folder-1",
+		TargetParentID:  "root",
 		MethodID:        "md5",
 		Files: []TransferFile{{
 			RelPath: "hit.bin",
@@ -222,7 +154,7 @@ func TestExecuteRapidUploadInvalidatesTargetDirCache(t *testing.T) {
 		t.Fatalf("秒传执行失败: %v", err)
 	}
 
-	items, err = files.List(context.Background(), 1, "folder-1", false)
+	items, err = files.List(context.Background(), 1, "root", false)
 	if err != nil {
 		t.Fatalf("秒传后列目录失败: %v", err)
 	}
@@ -637,29 +569,6 @@ func (d *rapidOnlyDriver) RapidUploadByHash(_ context.Context, req driver.RapidU
 type rapidHitDriver struct {
 	*cleanupDriver
 	uploadCalls int
-}
-
-type staleRapidErrorDriver struct {
-	*cleanupDriver
-	staleParents map[string]bool
-}
-
-func (d *staleRapidErrorDriver) ListFiles(ctx context.Context, parentID string) ([]domain.FileItem, error) {
-	if d.staleParents[parentID] {
-		return nil, nil
-	}
-	return d.cleanupDriver.ListFiles(ctx, parentID)
-}
-
-func (d *staleRapidErrorDriver) RapidUploadByHash(_ context.Context, req driver.RapidUploadRequest) (*driver.RapidUploadResult, error) {
-	fileID := "written-file"
-	d.children[req.ParentID] = append(d.children[req.ParentID], domain.FileItem{ID: fileID, Name: req.FileName, Size: req.Size})
-	d.parents[fileID] = req.ParentID
-	if d.staleParents == nil {
-		d.staleParents = map[string]bool{}
-	}
-	d.staleParents[req.ParentID] = true
-	return nil, context.DeadlineExceeded
 }
 
 func (d *rapidHitDriver) RapidUploadByHash(_ context.Context, req driver.RapidUploadRequest) (*driver.RapidUploadResult, error) {

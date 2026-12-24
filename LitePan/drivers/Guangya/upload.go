@@ -46,7 +46,7 @@ type guangyaResumeCtx struct {
 }
 
 func (d *Driver) UploadLocalFile(ctx context.Context, req driver.LocalUploadRequest) (*driver.LocalUploadResult, error) {
-	targetName := filepath.Base(req.FileName)
+	targetName := strings.TrimSpace(filepath.Base(strings.TrimSpace(req.FileName)))
 	if err := uploadutil.ValidateFileName(targetName); err != nil {
 		return nil, err
 	}
@@ -185,6 +185,7 @@ func (d *Driver) waitUploadTaskInfo(ctx context.Context, taskID, parentID, fileN
 		return "", nil
 	}
 	parentID = d.resolveParent(parentID)
+	fileName = strings.TrimSpace(fileName)
 	allowed := append([]int(nil), uploadTaskPollCodes...)
 	for attempt := 0; attempt < 300; attempt++ {
 		code, data, err := d.rawAPIRequestEnvelope(ctx, pathUploadTaskInfo, d.currentToken(), map[string]any{"taskId": taskID}, allowed...)
@@ -226,6 +227,7 @@ func (d *Driver) waitUploadTaskInfo(ctx context.Context, taskID, parentID, fileN
 
 func (d *Driver) findUploadedFile(ctx context.Context, parentID, fileName string, fileSize int64) (string, bool) {
 	parentID = d.resolveParent(parentID)
+	fileName = strings.TrimSpace(fileName)
 	if fileName == "" {
 		return "", false
 	}
@@ -234,7 +236,7 @@ func (d *Driver) findUploadedFile(ctx context.Context, parentID, fileName string
 		return "", false
 	}
 	for _, item := range items {
-		if item.IsDir || !strings.EqualFold(item.Name, fileName) {
+		if item.IsDir || !strings.EqualFold(strings.TrimSpace(item.Name), fileName) {
 			continue
 		}
 		if fileSize > 0 && item.Size != fileSize {
@@ -349,8 +351,8 @@ func (d *Driver) uploadToOSS(
 }
 
 func normalizeGuangyaResumeState(state map[string]any, parentID, requestedName string, fileSize int64) *guangyaResumeCtx {
-	if len(state) == 0 || uploadutil.AnyString(state["parent_id"]) != parentID ||
-		uploadutil.AnyString(state["requested_name"]) != requestedName {
+	if len(state) == 0 || strings.TrimSpace(uploadutil.AnyString(state["parent_id"])) != parentID ||
+		strings.TrimSpace(uploadutil.AnyString(state["requested_name"])) != requestedName {
 		return nil
 	}
 	resumeSize, sizeOK := uploadutil.MapInt64(state["file_size"])
@@ -358,7 +360,7 @@ func normalizeGuangyaResumeState(state map[string]any, parentID, requestedName s
 	resume := &guangyaResumeCtx{
 		parentID:      parentID,
 		requestedName: requestedName,
-		targetName:    uploadutil.AnyString(state["target_name"]),
+		targetName:    strings.TrimSpace(uploadutil.AnyString(state["target_name"])),
 		fileSize:      fileSize,
 		taskID:        strings.TrimSpace(uploadutil.AnyString(state["task_id"])),
 		objectPath:    strings.TrimSpace(uploadutil.AnyString(state["object_path"])),
@@ -852,7 +854,7 @@ func (d *Driver) RapidUploadByHash(ctx context.Context, req driver.RapidUploadRe
 		return &driver.RapidUploadResult{Reuse: false, Message: "无效的 MD5 指纹"}, nil
 	}
 	parentID := d.resolveParent(req.ParentID)
-	fileName := req.FileName
+	fileName := strings.TrimSpace(req.FileName)
 	if fileName == "" {
 		return nil, domain.Errorf(domain.CodeValidation, "文件名不能为空")
 	}

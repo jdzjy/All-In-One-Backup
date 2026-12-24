@@ -60,7 +60,6 @@ type Service struct {
 
 	mu                   sync.Mutex
 	tasks                map[string]*Task
-	unpersisted          map[string]struct{} // 新建后首次 Upsert 失败、等待后续更新补插的任务
 	prepared             map[string]preparedTorrent
 	nativePolls          map[int64]*nativePollState
 	nativeWake           chan struct{}
@@ -94,7 +93,6 @@ func New(opts Options) *Service {
 		bus:             opts.Bus,
 		log:             opts.Log,
 		tasks:           make(map[string]*Task),
-		unpersisted:     make(map[string]struct{}),
 		prepared:        make(map[string]preparedTorrent),
 		nativePolls:     make(map[int64]*nativePollState),
 		nativeWake:      make(chan struct{}, 1),
@@ -420,10 +418,8 @@ func (s *Service) Delete(ctx context.Context, taskID string) error {
 		if !exists {
 			return nil
 		}
-		pending := s.takeUnpersisted(taskID)
 		if s.repo != nil {
 			if err := s.repo.Delete(ctx, taskID); err != nil {
-				s.restoreUnpersisted(pending)
 				return err
 			}
 		}
@@ -452,10 +448,8 @@ func (s *Service) Delete(ctx context.Context, taskID string) error {
 			return err
 		}
 	}
-	pending := s.takeUnpersisted(taskID)
 	if s.repo != nil {
 		if err := s.repo.Delete(ctx, taskID); err != nil {
-			s.restoreUnpersisted(pending)
 			return err
 		}
 	}
@@ -508,12 +502,10 @@ func (s *Service) RemoveTasksByAccount(ctx context.Context, accountID int64) (in
 	}
 
 	var repoCount int64
-	pending := s.takeUnpersistedByAccount(accountID)
 	if s.repo != nil {
 		var err error
 		repoCount, err = s.repo.DeleteByAccount(ctx, accountID)
 		if err != nil {
-			s.restoreUnpersisted(pending)
 			return 0, err
 		}
 	}
@@ -562,11 +554,7 @@ func (s *Service) applyUpdates(accountID int64, updates []driver.OfflineTaskUpda
 			byRef["hash:"+strings.ToLower(update.InfoHash)] = update
 		}
 	}
-	type appliedChange struct {
-		before Task
-		after  Task
-	}
-	var changed []appliedChange
+	var changed []*Task
 	var completed []Task
 	progressed := false
 	s.mu.Lock()
@@ -578,7 +566,6 @@ func (s *Service) applyUpdates(accountID int64, updates []driver.OfflineTaskUpda
 		if !ok {
 			continue
 		}
-		before := *task
 		if (update.Status != "" && task.Status != update.Status) || clampProgress(update.Progress) > task.Progress {
 			progressed = true
 		}
@@ -601,32 +588,16 @@ func (s *Service) applyUpdates(accountID int64, updates []driver.OfflineTaskUpda
 		task.Error = update.Error
 		task.UpdatedAt = timeutil.UnixFloat(time.Now())
 		copy := *task
-		changed = append(changed, appliedChange{before: before, after: copy})
+		changed = append(changed, &copy)
 		if task.Status == driver.OfflineStatusSuccess {
 			completed = append(completed, copy)
 		}
 	}
 	s.mu.Unlock()
-	persisted := make(map[string]bool, len(changed))
-	for i := range changed {
-		updated, err := s.persistTaskUpdate(&changed[i].after)
-		if err != nil {
-			// 写库失败不能当成任务被删除；恢复内存，让下轮轮询继续重试持久化与完成通知。
-			s.mu.Lock()
-			if current, ok := s.tasks[changed[i].before.TaskID]; ok {
-				*current = changed[i].before
-			}
-			s.mu.Unlock()
-			continue
-		}
-		if updated {
-			persisted[changed[i].after.TaskID] = true
-		}
+	for _, task := range changed {
+		s.persist(task)
 	}
 	for _, task := range completed {
-		if !persisted[task.TaskID] {
-			continue
-		}
 		if s.bus != nil {
 			s.bus.Publish(context.Background(), eventbus.FileMutated{
 				AccountID: task.AccountID,
@@ -648,65 +619,16 @@ func (s *Service) applyUpdates(accountID int64, updates []driver.OfflineTaskUpda
 	return progressed
 }
 
-func (s *Service) takeUnpersisted(taskIDs ...string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var taken []string
-	for _, id := range taskIDs {
-		if _, ok := s.unpersisted[id]; ok {
-			delete(s.unpersisted, id)
-			taken = append(taken, id)
-		}
-	}
-	return taken
-}
-
-func (s *Service) restoreUnpersisted(taskIDs []string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, id := range taskIDs {
-		if _, ok := s.tasks[id]; !ok {
-			continue
-		}
-		if s.unpersisted == nil {
-			s.unpersisted = make(map[string]struct{})
-		}
-		s.unpersisted[id] = struct{}{}
-	}
-}
-
-func (s *Service) takeUnpersistedByAccount(accountID int64) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var taken []string
-	for id := range s.unpersisted {
-		if task := s.tasks[id]; task != nil && task.AccountID == accountID {
-			delete(s.unpersisted, id)
-			taken = append(taken, id)
-		}
-	}
-	return taken
-}
-
 func (s *Service) putTask(task *Task) {
 	copy := *task
 	native := isActiveNativeTask(&copy)
 	// 先保存原生任务，再交给后台检查，避免创建记录覆盖刚写入的完成状态。
-	var persistErr error
 	if native {
-		persistErr = s.persist(&copy)
+		s.persist(&copy)
 	}
 	s.mu.Lock()
 	_, exists := s.tasks[task.TaskID]
 	s.tasks[task.TaskID] = &copy
-	if persistErr != nil {
-		if s.unpersisted == nil {
-			s.unpersisted = make(map[string]struct{})
-		}
-		s.unpersisted[copy.TaskID] = struct{}{}
-	} else if native {
-		delete(s.unpersisted, copy.TaskID)
-	}
 	if !exists && native {
 		if state := s.nativePolls[copy.AccountID]; state != nil && !state.failed {
 			state.interval = nativePollMinInterval
@@ -718,86 +640,22 @@ func (s *Service) putTask(task *Task) {
 	}
 	s.mu.Unlock()
 	if !native {
-		if err := s.persist(&copy); err != nil {
-			s.mu.Lock()
-			if _, ok := s.tasks[copy.TaskID]; ok {
-				if s.unpersisted == nil {
-					s.unpersisted = make(map[string]struct{})
-				}
-				s.unpersisted[copy.TaskID] = struct{}{}
-			}
-			s.mu.Unlock()
-		} else {
-			s.mu.Lock()
-			delete(s.unpersisted, copy.TaskID)
-			s.mu.Unlock()
-		}
+		s.persist(&copy)
 	}
 	if !exists && native {
 		s.wakeNativePoll()
 	}
 }
 
-func (s *Service) persist(task *Task) error {
+func (s *Service) persist(task *Task) {
 	if s.repo == nil || task == nil {
-		return nil
+		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.repo.Upsert(ctx, recordFromTask(task)); err != nil {
 		s.log.Warn("离线下载任务持久化失败", "task_id", task.TaskID, "err", err)
-		return err
 	}
-	return nil
-}
-
-// persistUpdate 只更新已存在记录；任务已被删除时返回 false，调用方据此跳过完成通知。
-func (s *Service) persistUpdate(task *Task) (bool, error) {
-	if task == nil {
-		return false, nil
-	}
-	if s.repo == nil {
-		return true, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	updated, err := s.repo.Update(ctx, recordFromTask(task))
-	if err != nil {
-		s.log.Warn("离线下载任务进度持久化失败", "task_id", task.TaskID, "err", err)
-		return false, err
-	}
-	return updated, nil
-}
-
-// persistTaskUpdate 优先更新已有行；若任务早已存在内存、但首次 Upsert 失败导致行缺失，
-// 则在任务仍未被删除的前提下补插。删除入口会先撤销这条补插资格，避免复活已删任务。
-func (s *Service) persistTaskUpdate(task *Task) (bool, error) {
-	if task == nil {
-		return false, nil
-	}
-	updated, err := s.persistUpdate(task)
-	if err != nil {
-		return false, err
-	}
-	if updated {
-		s.mu.Lock()
-		delete(s.unpersisted, task.TaskID)
-		s.mu.Unlock()
-		return true, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.tasks[task.TaskID]; !ok {
-		return false, nil
-	}
-	if _, ok := s.unpersisted[task.TaskID]; !ok {
-		return false, nil
-	}
-	if err := s.persist(task); err != nil {
-		return false, err
-	}
-	delete(s.unpersisted, task.TaskID)
-	return true, nil
 }
 
 func (s *Service) restore() {

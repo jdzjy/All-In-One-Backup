@@ -19,7 +19,6 @@ func (m *Manager) applyResumeState(taskID string, state map[string]any) {
 		return
 	}
 	st.resumeData = cloneMap(state)
-	st.remoteStateCleaned = false
 	if v, ok := mapInt64(state["uploaded_bytes"]); ok {
 		st.UploadedBytes = v
 	}

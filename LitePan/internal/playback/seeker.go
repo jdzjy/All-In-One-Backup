@@ -32,9 +32,16 @@ func (s *Service) newHTTPSeeker(ctx context.Context, accountID int64, fileID, ua
 		ctx = context.Background()
 	}
 	return &httpSeeker{
-		svc:      s,
-		ctx:      ctx,
-		lh:       newLinkHolder(s, res.Link, accountID, fileID, ua),
+		svc: s,
+		ctx: ctx,
+		lh: &linkHolder{
+			svc:         s,
+			link:        res.Link,
+			accountID:   accountID,
+			fileID:      fileID,
+			ua:          ua,
+			refreshLeft: 2,
+		},
 		partSize: part,
 		size:     size,
 	}

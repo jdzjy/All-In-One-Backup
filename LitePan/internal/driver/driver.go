@@ -112,11 +112,6 @@ type Mover interface {
 	MoveFiles(ctx context.Context, fileIDs []string, targetParentID, sourceParentID string) error
 }
 
-// NamedMover 按指定名称一次完成移动，冲突时只能按要求覆盖或报错。
-type NamedMover interface {
-	MoveFileTo(ctx context.Context, fileID, targetParentID, newName string, overwrite bool) error
-}
-
 type Copier interface {
 	CopyFiles(ctx context.Context, fileIDs []string, targetParentID string) error
 }

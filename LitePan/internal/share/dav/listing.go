@@ -34,7 +34,7 @@ func (s *Server) serveDirListing(w http.ResponseWriter, r *http.Request, node *N
 		if it.IsDir {
 			name += "/"
 		}
-		href := publicHref(strings.TrimSuffix(base, "/") + "/" + name)
+		href := publicHref(joinHref(base, name))
 		b.WriteString(`<li><a href="`)
 		b.WriteString(html.EscapeString(href))
 		b.WriteString(`">`)
@@ -62,10 +62,31 @@ func parentPath(p string) string {
 	return p[:i] + "/"
 }
 
+func joinHref(base, name string) string {
+	base = strings.TrimSuffix(base, "/")
+	seg := url.PathEscape(strings.TrimSuffix(name, "/"))
+	if strings.HasSuffix(name, "/") {
+		seg += "/"
+	}
+	if base == "" || base == "/" {
+		return "/" + seg
+	}
+	return base + "/" + seg
+}
+
 func publicHref(resourcePath string) string {
-	return (&url.URL{Path: mountPrefix + resourcePath}).EscapedPath()
+	if resourcePath == "" || resourcePath == "/" {
+		return mountPrefix + "/"
+	}
+	if !strings.HasPrefix(resourcePath, "/") {
+		resourcePath = "/" + resourcePath
+	}
+	return mountPrefix + resourcePath
 }
 
 func pathClean(p string) string {
-	return "/" + strings.Trim(p, "/")
+	if p == "" {
+		return "/"
+	}
+	return "/" + strings.Trim(strings.TrimPrefix(p, "/"), "/")
 }

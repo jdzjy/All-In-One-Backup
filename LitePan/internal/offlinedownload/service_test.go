@@ -277,10 +277,8 @@ func (r offlineAccountRepo) NameTaken(context.Context, string, int64) (bool, err
 }
 
 type offlineTaskRepo struct {
-	mu        sync.Mutex
-	tasks     map[string]*domain.OfflineDownloadTaskRecord
-	updateErr error
-	upsertErr error
+	mu    sync.Mutex
+	tasks map[string]*domain.OfflineDownloadTaskRecord
 }
 
 type fakeFolderCall struct {
@@ -309,25 +307,9 @@ func newOfflineTaskRepo() *offlineTaskRepo {
 func (r *offlineTaskRepo) Upsert(_ context.Context, rec *domain.OfflineDownloadTaskRecord) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.upsertErr != nil {
-		return r.upsertErr
-	}
 	copy := *rec
 	r.tasks[rec.TaskID] = &copy
 	return nil
-}
-func (r *offlineTaskRepo) Update(_ context.Context, rec *domain.OfflineDownloadTaskRecord) (bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.updateErr != nil {
-		return false, r.updateErr
-	}
-	if _, ok := r.tasks[rec.TaskID]; !ok {
-		return false, nil
-	}
-	copy := *rec
-	r.tasks[rec.TaskID] = &copy
-	return true, nil
 }
 func (r *offlineTaskRepo) Delete(_ context.Context, id string) error {
 	r.mu.Lock()

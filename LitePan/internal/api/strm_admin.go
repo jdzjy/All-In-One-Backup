@@ -500,7 +500,11 @@ func (h *Handler) replaceStrmBaseURL(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeOK(w, result)
+	writeOK(w, map[string]any{
+		"total":    result.Total,
+		"updated":  result.Updated,
+		"base_url": strm.NormalizeBaseURL(in.NewBaseURL),
+	})
 }
 
 func (h *Handler) precheckStrmAccountRepair(w http.ResponseWriter, r *http.Request) {

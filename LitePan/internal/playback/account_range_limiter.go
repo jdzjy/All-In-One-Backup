@@ -77,18 +77,23 @@ func (l *accountRangeLimiter) acquireWithTimeout(ctx context.Context, accountID 
 	}
 	l.mu.Unlock()
 
-	var timeoutCh <-chan time.Time
-	if timeout > 0 {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		timeoutCh = timer.C
+	if timeout <= 0 {
+		select {
+		case sem <- struct{}{}:
+			return rangeLimitRelease(sem), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case sem <- struct{}{}:
 		return rangeLimitRelease(sem), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-timeoutCh:
+	case <-timer.C:
 		return nil, domain.Errorf(domain.CodeDriverError, "同账号并发拉流名额占满，等待超时")
 	}
 }

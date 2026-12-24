@@ -37,30 +37,6 @@ type AuthCoordinator interface {
 	LockCredentials(ctx context.Context, accountID int64) (context.Context, func(), error)
 }
 
-// accountCredentialWriter 在同一个事务里提交账号和认证状态，避免只保存一半。
-type accountCredentialWriter interface {
-	CreateWithAuth(ctx context.Context, account *domain.Account, state *domain.AuthState) (int64, error)
-	UpdateWithAuth(ctx context.Context, account *domain.Account, state *domain.AuthState) error
-}
-
-// accountTreeDeleter 在单事务里删除账号和数据库关联项（文件类清理另做）。
-type accountTreeDeleter interface {
-	DeleteWithDependents(ctx context.Context, id int64) error
-}
-
-// accountDeletionChecker 在事务删除前确认没有不能在后台运行中删库的活动作业。
-type accountDeletionChecker interface {
-	CheckAccountDeletable(ctx context.Context, id int64) error
-}
-
-type accountDeletionPlanner interface {
-	PrepareAccountDeleted(ctx context.Context, id int64) (func(context.Context) error, error)
-}
-
-type accountDeletionPrecleaner interface {
-	CleanupUploadsBeforeAccountDelete(ctx context.Context, id int64) error
-}
-
 // AccountLifecycle 账号禁用时暂停、启用时恢复、删除前清理各模块关联任务与挂载。
 type AccountLifecycle interface {
 	OnAccountDisabled(ctx context.Context, accountID int64)
@@ -201,18 +177,11 @@ func (s *Service) Create(ctx context.Context, in Input) (View, error) {
 		IsDefault:  in.IsDefault,
 		SortOrder:  in.SortOrder,
 	}
-	authState := s.buildAuthState(0, nil, authFields, in.DriverType, true)
-	var id int64
-	if writer, ok := s.accounts.(accountCredentialWriter); ok {
-		id, err = writer.CreateWithAuth(ctx, a, authState)
-	} else {
-		id, err = s.accounts.Create(ctx, a)
-		if err == nil && authState != nil {
-			authState.AccountID = id
-			err = s.authStates.Upsert(ctx, authState)
-		}
-	}
+	id, err := s.accounts.Create(ctx, a)
 	if err != nil {
+		return View{}, err
+	}
+	if err := s.upsertAuthFromFields(ctx, id, nil, authFields, in.DriverType, true); err != nil {
 		return View{}, err
 	}
 	if in.IsActive {
@@ -289,22 +258,12 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (View, error) 
 		IsDefault:  in.IsDefault,
 		SortOrder:  in.SortOrder,
 	}
-	var authState *domain.AuthState
-	if authChanged || expiryChanged || (s.auth == nil && existingAuth != nil) {
-		authState = s.buildAuthState(id, existingAuth, authFields, driverType, authChanged)
+	if err := s.accounts.Update(ctx, a); err != nil {
+		return View{}, err
 	}
-	if writer, ok := s.accounts.(accountCredentialWriter); ok {
-		if err := writer.UpdateWithAuth(ctx, a, authState); err != nil {
+	if authChanged || expiryChanged || (s.auth == nil && existingAuth != nil) {
+		if err := s.upsertAuthFromFields(ctx, id, existingAuth, authFields, driverType, authChanged); err != nil {
 			return View{}, err
-		}
-	} else {
-		if err := s.accounts.Update(ctx, a); err != nil {
-			return View{}, err
-		}
-		if authState != nil {
-			if err := s.authStates.Upsert(ctx, authState); err != nil {
-				return View{}, err
-			}
 		}
 	}
 	s.dropDriver(ctx, id)
@@ -334,65 +293,18 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (View, error) 
 }
 
 func (s *Service) Delete(ctx context.Context, id int64) error {
-	_, err := s.DeleteWithWarnings(ctx, id)
-	return err
-}
-
-// DeleteWithWarnings 在数据库删除已提交后返回非致命清理警告，避免把“账号已删除但
-// 某个文件/缓存清理失败”反馈成可重试的删除失败。
-func (s *Service) DeleteWithWarnings(ctx context.Context, id int64) ([]string, error) {
 	if _, err := s.accounts.Get(ctx, id); err != nil {
-		return nil, err
-	}
-	if deleter, ok := s.accounts.(accountTreeDeleter); ok {
-		var cleanup func(context.Context) error
-		if planner, ok := s.lifecycle.(accountDeletionPlanner); ok {
-			var err error
-			cleanup, err = planner.PrepareAccountDeleted(ctx, id)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if checker, ok := s.lifecycle.(accountDeletionChecker); ok {
-			if err := checker.CheckAccountDeletable(ctx, id); err != nil {
-				return nil, err
-			}
-		}
-		if cleaner, ok := s.lifecycle.(accountDeletionPrecleaner); ok {
-			if err := cleaner.CleanupUploadsBeforeAccountDelete(ctx, id); err != nil {
-				return nil, err
-			}
-		}
-		if err := deleter.DeleteWithDependents(ctx, id); err != nil {
-			return nil, err
-		}
-		s.dropDriver(ctx, id)
-		s.invalidateAccountCaches(id)
-		s.removeAuthSchedule(id, "账号已删除")
-		var warnings []string
-		if cleanup != nil {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			err := cleanup(cleanupCtx)
-			cancel()
-			if err != nil {
-				warnings = append(warnings, strings.Split(err.Error(), "\n")...)
-			}
-		} else if s.lifecycle != nil {
-			if err := s.lifecycle.OnAccountDeleted(ctx, id); err != nil {
-				warnings = append(warnings, strings.Split(err.Error(), "\n")...)
-			}
-		}
-		return warnings, nil
+		return err
 	}
 	if s.lifecycle != nil {
 		if err := s.lifecycle.OnAccountDeleted(ctx, id); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	s.dropDriver(ctx, id)
 	s.invalidateAccountCaches(id)
 	s.removeAuthSchedule(id, "账号已删除")
-	return nil, s.accounts.Delete(ctx, id)
+	return s.accounts.Delete(ctx, id)
 }
 
 func (s *Service) Toggle(ctx context.Context, id int64) (View, error) {
@@ -447,7 +359,7 @@ func (s *Service) view(ctx context.Context, a *domain.Account) View {
 	return v
 }
 
-func (s *Service) buildAuthState(accountID int64, existing *domain.AuthState, fields auth.Fields, driverType string, reseedSchedule bool) *domain.AuthState {
+func (s *Service) upsertAuthFromFields(ctx context.Context, accountID int64, existing *domain.AuthState, fields auth.Fields, driverType string, reseedSchedule bool) error {
 	if s.authStates == nil {
 		return nil
 	}
@@ -472,7 +384,7 @@ func (s *Service) buildAuthState(accountID int64, existing *domain.AuthState, fi
 	if !auth.HasCredentials(st) {
 		return nil
 	}
-	return st
+	return s.authStates.Upsert(ctx, st)
 }
 
 func (s *Service) applyAuthScheduleForStatus(accountID int64, driverType string, active bool) {

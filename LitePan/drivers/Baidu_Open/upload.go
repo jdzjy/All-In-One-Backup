@@ -75,8 +75,8 @@ type baiduResumeCtx struct {
 }
 
 func (d *Driver) UploadLocalFile(ctx context.Context, req driver.LocalUploadRequest) (*driver.LocalUploadResult, error) {
-	requestedName := filepath.Base(req.FileName)
-	if strings.TrimSpace(requestedName) == "" || requestedName == "." {
+	requestedName := filepath.Base(strings.TrimSpace(req.FileName))
+	if requestedName == "" || requestedName == "." {
 		return nil, domain.Errorf(domain.CodeValidation, "上传文件名不能为空")
 	}
 	if err := uploadutil.ValidateFileName(requestedName); err != nil {
@@ -634,15 +634,15 @@ func (d *Driver) createUploadedFile(ctx context.Context, targetPath, uploadID st
 }
 
 func buildBaiduUploadResult(entry fileEntry, parentID, targetPath, targetName string, fileSize int64, message string) *driver.LocalUploadResult {
-	filePath := entry.Path
-	if strings.TrimSpace(filePath) == "" {
+	filePath := strings.TrimSpace(entry.Path)
+	if filePath == "" {
 		filePath = targetPath
 	}
-	fileName := entry.ServerFilename
-	if strings.TrimSpace(fileName) == "" {
-		fileName = entry.Filename
+	fileName := strings.TrimSpace(entry.ServerFilename)
+	if fileName == "" {
+		fileName = strings.TrimSpace(entry.Filename)
 	}
-	if strings.TrimSpace(fileName) == "" {
+	if fileName == "" {
 		fileName = targetName
 	}
 	size := entry.entrySize()
@@ -665,10 +665,10 @@ func restoreBaiduUploadMeta(state map[string]any, parentID, requestedName string
 	if len(state) == 0 {
 		return uploadMeta{}, nil, false
 	}
-	resumePath := uploadutil.AnyString(state["target_path"])
-	resumeParent := uploadutil.AnyString(state["parent_id"])
-	resumeRequested := uploadutil.AnyString(state["requested_name"])
-	resumeTarget := uploadutil.AnyString(state["target_name"])
+	resumePath := strings.TrimSpace(uploadutil.AnyString(state["target_path"]))
+	resumeParent := strings.TrimSpace(uploadutil.AnyString(state["parent_id"]))
+	resumeRequested := strings.TrimSpace(uploadutil.AnyString(state["requested_name"]))
+	resumeTarget := strings.TrimSpace(uploadutil.AnyString(state["target_name"]))
 	if resumeTarget == "" {
 		resumeTarget = filepath.Base(resumePath)
 	}

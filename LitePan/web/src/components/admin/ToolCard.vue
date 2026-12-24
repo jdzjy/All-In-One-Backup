@@ -62,7 +62,6 @@ withDefaults(defineProps<{
             >
               {{ tag.label }}
             </span>
-            <slot name="name-after" />
           </h3>
           <p class="tool-card__driver">{{ driver }}</p>
         </div>

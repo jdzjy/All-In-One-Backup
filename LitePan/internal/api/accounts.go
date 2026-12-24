@@ -179,16 +179,11 @@ func (h *Handler) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	warnings, err := h.accountSvc.DeleteWithWarnings(r.Context(), id)
-	if err != nil {
+	if err := h.accountSvc.Delete(r.Context(), id); err != nil {
 		writeErr(w, err)
 		return
 	}
-	data := map[string]any{"id": id}
-	if len(warnings) > 0 {
-		data["warnings"] = warnings
-	}
-	writeOK(w, data)
+	writeOK(w, map[string]any{"id": id})
 }
 
 func (h *Handler) toggleAccount(w http.ResponseWriter, r *http.Request) {

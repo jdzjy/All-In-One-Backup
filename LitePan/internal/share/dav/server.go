@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/net/webdav"
 
@@ -54,17 +55,11 @@ type Server struct {
 	putLocks [64]sync.Mutex
 }
 
-type propfindState struct {
-	err      error
-	children map[string]*nodeInfo
+type webDAVHandlerError struct {
+	err error
 }
 
-type propfindStateKey struct{}
-
-func currentPropfind(ctx context.Context) *propfindState {
-	state, _ := ctx.Value(propfindStateKey{}).(*propfindState)
-	return state
-}
+type webDAVHandlerErrorKey struct{}
 
 func New(d Deps) *Server {
 	log := d.Logs
@@ -89,7 +84,7 @@ func New(d Deps) *Server {
 		FileSystem: fs,
 		LockSystem: webdav.NewMemLS(),
 		Logger: func(r *http.Request, err error) {
-			if captured := currentPropfind(r.Context()); captured != nil {
+			if captured, ok := r.Context().Value(webDAVHandlerErrorKey{}).(*webDAVHandlerError); ok {
 				captured.err = err
 			}
 			if err != nil && log.Enabled(r.Context(), slog.LevelDebug) {
@@ -142,14 +137,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var captured *propfindState
+	var captured *webDAVHandlerError
 	if r.Method == "PROPFIND" {
-		captured = &propfindState{}
-		// Depth: 1 只需本层快照。复用 Readdir 的属性，避免逐项回查父目录和打开子目录。
-		if r.Header.Get("Depth") == "1" {
-			captured.children = make(map[string]*nodeInfo)
-		}
-		r = r.WithContext(context.WithValue(r.Context(), propfindStateKey{}, captured))
+		captured = &webDAVHandlerError{}
+		r = r.WithContext(context.WithValue(r.Context(), webDAVHandlerErrorKey{}, captured))
 	}
 
 	if s.useBufferedHandler(r.Method) {
@@ -167,17 +158,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func normalizePropfindErrorResponse(w *bufferedResponseWriter, err error) {
-	// x/net 可能先写 207 再报告遍历失败，不能把半截 XML 发给客户端或写入缓存。
-	if w == nil {
-		return
-	}
-	partial := w.statusCode == http.StatusMultiStatus && err != nil
-	if w.statusCode != http.StatusMethodNotAllowed && !partial {
+	if w == nil || w.statusCode != http.StatusMethodNotAllowed {
 		return
 	}
 	status, message := webDAVErrorResponse(err)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Del("Content-Length")
 	w.statusCode = status
 	w.body = []byte(message)
 }
@@ -214,7 +198,7 @@ func (s *Server) propfindAccountID(ctx context.Context, webPath string) int64 {
 
 func (s *Server) tryServeCachedPropfind(w http.ResponseWriter, r *http.Request, webPath string) bool {
 	wc := s.wc
-	if wc == nil || !propfindRequestCacheable(r) {
+	if wc == nil {
 		return false
 	}
 	accountID := s.propfindAccountID(r.Context(), webPath)
@@ -231,13 +215,9 @@ func (s *Server) tryServeCachedPropfind(w http.ResponseWriter, r *http.Request, 
 	return true
 }
 
-func propfindRequestCacheable(r *http.Request) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0
-}
-
 func (s *Server) storePropfindCache(r *http.Request, webPath string, status int, body []byte) {
 	wc := s.wc
-	if wc == nil || !propfindRequestCacheable(r) || status != http.StatusMultiStatus || len(body) == 0 {
+	if wc == nil || status != http.StatusMultiStatus || len(body) == 0 {
 		return
 	}
 	accountID := s.propfindAccountID(r.Context(), webPath)
@@ -373,10 +353,11 @@ func writeFileHead(w http.ResponseWriter, node *Node) {
 }
 
 func stableFileETag(item domain.FileItem) string {
-	if item.ModTime.IsZero() {
-		return fmt.Sprintf(`W/"%x-%d"`, item.ID, item.Size)
+	mod := item.ModTime
+	if mod.IsZero() {
+		mod = time.Unix(0, 0)
 	}
-	return fmt.Sprintf(`"%x-%d-%d"`, item.ID, item.Size, item.ModTime.UnixNano())
+	return fmt.Sprintf(`"%x-%d-%d"`, item.ID, item.Size, mod.UnixNano())
 }
 
 func resourcePath(r *http.Request) string {
@@ -384,7 +365,22 @@ func resourcePath(r *http.Request) string {
 }
 
 func stripMountPrefix(urlPath string) string {
-	return pathClean(strings.TrimPrefix(urlPath, mountPrefix))
+	p := strings.TrimPrefix(urlPath, mountPrefix)
+	if p == "" || p == "/" {
+		return "/"
+	}
+	return cleanWebPath(p)
+}
+
+func cleanWebPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return pathClean(p)
 }
 
 func writeDomainErr(w http.ResponseWriter, err error) {

@@ -2,7 +2,6 @@ package localfs
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"os"
@@ -15,15 +14,12 @@ import (
 	"litepan/internal/driver/uploadutil"
 )
 
-const localUploadTempPrefix = ".litepan-upload-"
-
 const uploadChunkSize = 1024 * 1024
 
 type localUploadResumeCtx struct {
 	parentID      string
 	requestedName string
 	targetPath    string
-	tempPath      string
 	fileSize      int64
 	uploadedBytes int64
 }
@@ -105,54 +101,24 @@ func validateEntryName(name string) (string, error) {
 	if trimmed == "" || trimmed == "." || trimmed == ".." {
 		return "", domain.Errorf(domain.CodeValidation, "文件名无效")
 	}
-	if strings.ContainsAny(name, `/\`) {
+	if strings.ContainsAny(trimmed, `/\`) {
 		return "", domain.Errorf(domain.CodeValidation, "文件名无效")
 	}
-	return name, nil
+	return trimmed, nil
 }
 
-func suffixForUnique(target string) (string, error) {
+func suffixForUnique(target string) string {
+	dir := filepath.Dir(target)
 	base := filepath.Base(target)
-	for i := 1; i < 1000; i++ {
-		candidate := localUploadSuffix(target, i)
-		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
-			return candidate, nil
-		} else if err != nil {
-			return "", domain.Wrap(domain.CodeDriverError, err)
-		}
-	}
-	return "", domain.Errorf(domain.CodeValidation, "同名文件过多，自动改名失败：%s", base)
-}
-
-func localUploadSuffix(target string, index int) string {
-	dir, base := filepath.Dir(target), filepath.Base(target)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	return filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, index, ext))
-}
-
-// commitLocalUpload 在提交前复查目标名，尽量按冲突策略处理。
-// 复查与 Rename 之间仍有极窄并发窗口；同一目标被另一客户端同时写入时以先完成者为准，
-// 不再为此引入原子占位或平台回退逻辑。
-func commitLocalUpload(tmp, dst, parent, requestedName, policy string) (string, bool, error) {
-	if policy != "overwrite" {
-		if _, err := os.Lstat(dst); err == nil {
-			if policy == "skip" {
-				_ = os.Remove(tmp)
-				return dst, true, nil
-			}
-			dst, err = suffixForUnique(filepath.Join(parent, requestedName))
-			if err != nil {
-				return "", false, err
-			}
-		} else if !os.IsNotExist(err) {
-			return "", false, domain.Wrap(domain.CodeDriverError, err)
+	for i := 1; i < 1000; i++ {
+		candidate := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
 		}
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return "", false, domain.Wrap(domain.CodeDriverError, err)
-	}
-	return dst, false, nil
+	return filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, 999, ext))
 }
 
 func (d *Driver) CreateFolder(ctx context.Context, parentID, name string) (*domain.FileItem, error) {
@@ -227,9 +193,6 @@ func (d *Driver) UploadLocalFile(ctx context.Context, req driver.LocalUploadRequ
 	if policy == "" {
 		policy = "overwrite"
 	}
-	if policy != "overwrite" && policy != "skip" && policy != "rename" {
-		return nil, domain.Errorf(domain.CodeValidation, "不支持的冲突策略：%s", req.ConflictPolicy)
-	}
 	if resume != nil {
 		dst = resume.targetPath
 	} else if _, err := os.Stat(dst); err == nil {
@@ -244,49 +207,23 @@ func (d *Driver) UploadLocalFile(ctx context.Context, req driver.LocalUploadRequ
 				Skipped:  true,
 			}, nil
 		case "rename":
-			dst, err = suffixForUnique(dst)
-			if err != nil {
-				return nil, err
-			}
+			dst = suffixForUnique(dst)
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, domain.Wrap(domain.CodeDriverError, err)
 	}
 
+	tmp := dst + ".part"
 	offset := int64(0)
-	tmp := ""
 	if resume != nil {
-		tmp = resume.tempPath
-		info, err := os.Lstat(tmp)
-		if err == nil && info.Mode().IsRegular() && info.Size() >= 0 && info.Size() <= total {
+		if info, err := os.Stat(tmp); err == nil && info.Mode().IsRegular() && info.Size() >= 0 && info.Size() <= total {
 			offset = info.Size()
 		} else {
-			if err == nil && info.Mode().IsRegular() {
-				if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
-					return nil, domain.Wrap(domain.CodeDriverError, err)
-				}
-			}
 			resume = nil
 		}
 	}
 	if resume == nil {
-		if stale := localUploadTempFromState(req.ResumeState, parent); stale != "" {
-			if info, err := os.Lstat(stale); err == nil && info.Mode().IsRegular() {
-				if err := os.Remove(stale); err != nil && !os.IsNotExist(err) {
-					return nil, domain.Wrap(domain.CodeDriverError, err)
-				}
-			}
-		}
-		tmp = filepath.Join(parent, localUploadTempPrefix+rand.Text())
-		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err != nil {
-			return nil, domain.Wrap(domain.CodeDriverError, err)
-		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(tmp)
-			return nil, domain.Wrap(domain.CodeDriverError, err)
-		}
-		resume = &localUploadResumeCtx{parentID: parent, requestedName: name, targetPath: dst, tempPath: tmp, fileSize: total}
+		resume = &localUploadResumeCtx{parentID: parent, requestedName: name, targetPath: dst, fileSize: total}
 	}
 	resume.uploadedBytes = offset
 	persistLocalUploadResumeState(req.OnResumeState, resume)
@@ -299,21 +236,9 @@ func (d *Driver) UploadLocalFile(ctx context.Context, req driver.LocalUploadRequ
 	}); err != nil {
 		return nil, err
 	}
-	finalPath, skipped, err := commitLocalUpload(tmp, dst, parent, name, policy)
-	if err != nil {
+	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
-		return nil, err
-	}
-	dst = finalPath
-	if skipped {
-		return &driver.LocalUploadResult{
-			FileID:   dst,
-			ParentID: parent,
-			FileName: name,
-			Size:     total,
-			Message:  "已跳过同名文件",
-			Skipped:  true,
-		}, nil
+		return nil, domain.Wrap(domain.CodeDriverError, err)
 	}
 	if req.ModTime != nil && !req.ModTime.IsZero() {
 		atime := time.Now()
@@ -340,22 +265,6 @@ func (d *Driver) UploadLocalFile(ctx context.Context, req driver.LocalUploadRequ
 	}, nil
 }
 
-// CleanupUploadState 删除本任务独占的上传临时文件，只接受已通过本地临时文件校验的状态。
-func (d *Driver) CleanupUploadState(ctx context.Context, state map[string]any) error {
-	_ = ctx
-	parentID := uploadutil.AnyString(state["parent_id"])
-	requestedName := uploadutil.AnyString(state["requested_name"])
-	fileSize, _ := uploadutil.MapInt64(state["file_size"])
-	resume := normalizeLocalUploadResumeState(state, parentID, requestedName, fileSize)
-	if resume == nil {
-		return nil
-	}
-	if err := os.Remove(resume.tempPath); err != nil && !os.IsNotExist(err) {
-		return domain.Wrap(domain.CodeDriverError, err)
-	}
-	return nil
-}
-
 func normalizeLocalUploadResumeState(state map[string]any, parentID, requestedName string, fileSize int64) *localUploadResumeCtx {
 	if len(state) == 0 || uploadutil.AnyString(state["parent_id"]) != parentID ||
 		uploadutil.AnyString(state["requested_name"]) != requestedName {
@@ -366,46 +275,13 @@ func normalizeLocalUploadResumeState(state map[string]any, parentID, requestedNa
 	if !ok || resumeSize != fileSize || filepath.Dir(targetPath) != parentID {
 		return nil
 	}
-	tempRaw := uploadutil.AnyString(state["temp_path"])
-	if tempRaw == "" {
-		tempRaw = targetPath + ".part"
-	}
-	tempPath := filepath.Clean(tempRaw)
-	if !isLocalUploadTempPath(tempPath, parentID, targetPath) {
-		return nil
-	}
 	return &localUploadResumeCtx{
 		parentID:      parentID,
 		requestedName: requestedName,
 		targetPath:    targetPath,
-		tempPath:      tempPath,
 		fileSize:      fileSize,
 		uploadedBytes: uploadutil.ResumeStateUploadedBytes(state),
 	}
-}
-
-func isLocalUploadTempPath(tempPath, parentID, targetPath string) bool {
-	if tempPath == targetPath || filepath.Dir(tempPath) != parentID {
-		return false
-	}
-	name := filepath.Base(tempPath)
-	return tempPath == targetPath+".part" || strings.HasPrefix(name, localUploadTempPrefix) || strings.HasPrefix(name, "."+filepath.Base(targetPath)+".part-")
-}
-
-func localUploadTempFromState(state map[string]any, parentID string) string {
-	tempRaw := uploadutil.AnyString(state["temp_path"])
-	targetPath := filepath.Clean(uploadutil.AnyString(state["target_path"]))
-	if tempRaw == "" && targetPath != "" && filepath.Dir(targetPath) == parentID {
-		tempRaw = targetPath + ".part"
-	}
-	if tempRaw == "" {
-		return ""
-	}
-	tempPath := filepath.Clean(tempRaw)
-	if !isLocalUploadTempPath(tempPath, parentID, targetPath) {
-		return ""
-	}
-	return tempPath
 }
 
 func persistLocalUploadResumeState(onState driver.UploadStateCallback, resume *localUploadResumeCtx) {
@@ -420,7 +296,6 @@ func persistLocalUploadResumeState(onState driver.UploadStateCallback, resume *l
 		"parent_id":      resume.parentID,
 		"requested_name": resume.requestedName,
 		"target_path":    resume.targetPath,
-		"temp_path":      resume.tempPath,
 		"file_size":      resume.fileSize,
 		"uploaded_bytes": resume.uploadedBytes,
 		"progress":       progress,

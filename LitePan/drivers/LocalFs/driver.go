@@ -162,5 +162,4 @@ var (
 	_ driver.Copier                   = (*Driver)(nil)
 	_ driver.Renamer                  = (*Driver)(nil)
 	_ driver.LocalUploader            = (*Driver)(nil)
-	_ driver.UploadStateCleaner       = (*Driver)(nil)
 )

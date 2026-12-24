@@ -18,14 +18,12 @@ type LocalFile struct {
 }
 
 func StatLocalFile(localPath string) (LocalFile, error) {
-	if strings.TrimSpace(localPath) == "" {
-		return LocalFile{}, domain.Errorf(domain.CodeValidation, "待上传文件不存在")
-	}
-	info, err := os.Stat(localPath)
+	path := strings.TrimSpace(localPath)
+	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return LocalFile{}, domain.Errorf(domain.CodeValidation, "待上传文件不存在")
 	}
-	return LocalFile{Path: localPath, Size: info.Size()}, nil
+	return LocalFile{Path: path, Size: info.Size()}, nil
 }
 
 func NormalizeConflictPolicy(policy string) string {

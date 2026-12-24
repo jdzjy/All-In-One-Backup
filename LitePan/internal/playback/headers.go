@@ -2,10 +2,8 @@ package playback
 
 import (
 	"fmt"
-	"mime"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"time"
 )
@@ -48,17 +46,10 @@ func contentDisposition(name string, inline bool) string {
 	return fmt.Sprintf(`%s; filename*=UTF-8''%s`, kind, url.PathEscape(name))
 }
 
-func contentTypeForName(name string) string {
-	if ctype := mime.TypeByExtension(path.Ext(name)); ctype != "" {
-		return ctype
-	}
-	return "application/octet-stream"
-}
-
 func stableETag(id string, size int64, mod time.Time) string {
-	if mod.IsZero() {
-		// 没有修改时间就无法区分同 ID、同大小的新版本，弱 ETag 不允许 If-Range 命中。
-		return fmt.Sprintf(`W/"%s-%d"`, id, size)
+	modPart := ""
+	if !mod.IsZero() {
+		modPart = fmt.Sprintf("-%d", mod.Unix())
 	}
-	return fmt.Sprintf(`"%s-%d-%d"`, id, size, mod.UnixNano())
+	return fmt.Sprintf(`"%s-%d%s"`, id, size, modPart)
 }
