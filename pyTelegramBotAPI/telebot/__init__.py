@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from copy import copy
 from datetime import datetime
 
 import logging
@@ -1977,6 +1978,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         if disable_web_page_preview is not None:
@@ -2198,6 +2200,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         return types.MessageId.de_json(
@@ -2532,6 +2535,7 @@ class TeleBot:
         protect_content = self.protect_content if (protect_content is None) else protect_content
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         return types.Message.de_json(
@@ -2608,6 +2612,7 @@ class TeleBot:
         protect_content = self.protect_content if (protect_content is None) else protect_content
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         return types.Message.de_json(
@@ -2664,6 +2669,7 @@ class TeleBot:
         protect_content = self.protect_content if (protect_content is None) else protect_content
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         return types.Message.de_json(
@@ -2800,6 +2806,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         return types.Message.de_json(
@@ -2940,6 +2947,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         ephemeral_message_parameters = self._convert_deprecated_ephemeral_parameters(
@@ -3203,6 +3211,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         if thumb is not None and thumbnail is None:
@@ -3346,6 +3355,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         ephemeral_message_parameters = self._convert_deprecated_ephemeral_parameters(
@@ -3501,6 +3511,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         if data and (not document):
@@ -3647,6 +3658,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         if data and (not sticker):
@@ -3835,6 +3847,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         if data and (not video):
@@ -4013,6 +4026,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         if thumbnail is None and thumb is not None:
@@ -4161,6 +4175,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         if thumbnail is None and thumb is not None:
@@ -4358,6 +4373,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         result = apihelper.send_media_group(
@@ -4493,6 +4509,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         ephemeral_message_parameters = self._convert_deprecated_ephemeral_parameters(
@@ -4752,6 +4769,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         ephemeral_message_parameters = self._convert_deprecated_ephemeral_parameters(
@@ -4883,6 +4901,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         ephemeral_message_parameters = self._convert_deprecated_ephemeral_parameters(
@@ -6728,6 +6747,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         return types.Message.de_json(
@@ -6990,6 +7010,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         return types.Message.de_json(
@@ -7311,6 +7332,7 @@ class TeleBot:
                 )
 
         if reply_parameters and (reply_parameters.allow_sending_without_reply is None):
+            reply_parameters = copy(reply_parameters)
             reply_parameters.allow_sending_without_reply = self.allow_sending_without_reply
 
         if isinstance(question, types.Poll):
@@ -7791,6 +7813,7 @@ class TeleBot:
             )
 
         if not reply_parameters.message_id:
+            reply_parameters = copy(reply_parameters)
             reply_parameters.message_id = message.message_id
 
         return self.send_message(message.chat.id, text, reply_parameters=reply_parameters, **kwargs)
@@ -10016,7 +10039,9 @@ class TeleBot:
         :param new_messages:
         :return:
         """
-        for i, message in enumerate(new_messages):
+        i = 0
+        while i < len(new_messages):
+            message = new_messages[i]
             need_pop = False
             handlers = self.next_step_backend.get_handlers(message.chat.id)
             if handlers:
@@ -10024,8 +10049,10 @@ class TeleBot:
                     need_pop = True
                     self._exec_task(handler["callback"], message, *handler["args"], **handler["kwargs"])
             if need_pop:
-                # removing message that was detected with next_step_handler
+                # removing message that was detected with next_step_handler, the next message takes its index
                 new_messages.pop(i)
+            else:
+                i += 1
 
 
     @staticmethod
