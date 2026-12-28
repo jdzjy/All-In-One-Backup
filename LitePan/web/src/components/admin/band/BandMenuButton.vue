@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed } from "vue";
 import AppDropdown from "@/components/base/AppDropdown.vue";
 import SvgIcon from "@/components/icons/SvgIcon.vue";
 import type { DropdownMenuItem } from "@/types/menu";
@@ -8,26 +8,21 @@ const props = withDefaults(
   defineProps<{
     panelHidden: boolean;
     settingsLabel?: string;
+    showSettings?: boolean;
   }>(),
-  { settingsLabel: "打开设置" },
+  { settingsLabel: "打开设置", showSettings: true },
 );
 
 const emit = defineEmits<{ "show-panel": []; "open-settings": [] }>();
 
-const mobileQuery = window.matchMedia("(max-width: 768px)");
-const mobile = ref(mobileQuery.matches);
-
-function syncMobile(event: MediaQueryListEvent) {
-  mobile.value = event.matches;
-}
-
-onMounted(() => mobileQuery.addEventListener("change", syncMobile));
-onUnmounted(() => mobileQuery.removeEventListener("change", syncMobile));
-
 const items = computed<DropdownMenuItem[]>(() => {
-  const entries: DropdownMenuItem[] = [{ key: "open-settings", label: props.settingsLabel, type: "action" }];
-  if (props.panelHidden) entries.unshift({ key: "show-panel", label: "打开信息面板", type: "action" });
-  return entries;
+  const list: DropdownMenuItem[] = [
+    { key: "show-panel", label: "打开信息面板", type: "action" },
+  ];
+  if (props.showSettings) {
+    list.push({ key: "open-settings", label: props.settingsLabel, type: "action" });
+  }
+  return list;
 });
 
 function onSelect(key: string) {
@@ -38,7 +33,7 @@ function onSelect(key: string) {
 
 <template>
   <AppDropdown
-    v-if="!mobile && panelHidden"
+    v-if="panelHidden"
     :items="items"
     align="center"
     :min-width="0"

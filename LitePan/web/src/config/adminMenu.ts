@@ -30,8 +30,8 @@ export const ADMIN_PAGES: AdminMenuPage[] = [
     key: "accounts",
     label: "存储管理",
     icon: "hdd",
-    defaultTab: "",
-    tabs: [],
+    defaultTab: "accounts",
+    tabs: [{ key: "accounts", label: "账号管理" }],
     lockVisible: true,
   },
   {
@@ -207,10 +207,10 @@ export function buildAdminMenuOverrides(
   const result = emptyAdminMenuOverrides();
   const override = normalizeAppearance(appearance);
   if (override) result.appearance = override;
-  const ordered = [...pages].sort((a, b) => a.order - b.order || a.defaultOrder - b.defaultOrder);
-  const orderChanged = ordered.some((page, index) => page.defaultOrder !== index);
+  // 编辑器按数组顺序移动行，原 order 仅代表加载时的顺序。
+  const orderChanged = pages.some((page, index) => page.defaultOrder !== index);
 
-  ordered.forEach((page, index) => {
+  pages.forEach((page, index) => {
     const defaultPage = getAdminPage(page.key);
     if (!defaultPage) return;
     const override: AdminMenuPageOverride = {};
