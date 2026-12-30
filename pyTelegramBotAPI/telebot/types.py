@@ -1046,7 +1046,7 @@ class ChatFullInfo(JsonDeserializable):
         if 'location' in obj:
             obj['location'] = ChatLocation.de_json(obj['location'])
         if 'available_reactions' in obj:
-            obj['available_reactions'] = [ReactionType(reaction) for reaction in obj['available_reactions']]
+            obj['available_reactions'] = [ReactionType.de_json(reaction) for reaction in obj['available_reactions']]
         if 'business_intro' in obj:
             obj['business_intro'] = BusinessIntro.de_json(obj['business_intro'])
         if 'business_location' in obj:
@@ -1778,7 +1778,7 @@ class Message(JsonDeserializable):
             opts['video_note'] = VideoNote.de_json(obj['video_note'])
             content_type = 'video_note'
         if 'voice' in obj:
-            opts['voice'] = Audio.de_json(obj['voice'])
+            opts['voice'] = Voice.de_json(obj['voice'])
             content_type = 'voice'
         if 'widget' in obj:
             opts['widget'] = Widget.de_json(obj['widget'])
@@ -3236,7 +3236,14 @@ class ReplyKeyboardMarkup(JsonSerializable):
         return self.add(*args, row_width=self.max_row_keys)
 
     def to_dict(self):
-        json_dict = {'keyboard': self.keyboard}
+        # add() stores buttons as dicts, but rows passed to the constructor may hold KeyboardButton objects.
+        # Rows that are not lists (malformed keyboards) are left as they are, as before.
+        keyboard = []
+        for row in self.keyboard:
+            if isinstance(row, (list, tuple)):
+                row = [button.to_dict() if isinstance(button, Dictionaryable) else button for button in row]
+            keyboard.append(row)
+        json_dict = {'keyboard': keyboard}
         if self.one_time_keyboard is not None:
             json_dict['one_time_keyboard'] = self.one_time_keyboard
         if self.resize_keyboard is not None:
@@ -3567,7 +3574,7 @@ class InlineKeyboardMarkup(JsonSerializable, JsonDeserializable):
         if json_string is None: return None
         obj = cls.check_json(json_string, dict_copy=False)
         inline_keyboard = [[InlineKeyboardButton.de_json(button) for button in row] for row in obj['inline_keyboard']]
-        return cls(inline_keyboard=inline_keyboard)
+        return cls(inline_keyboard=inline_keyboard, force_reply=obj.get('force_reply'))
 
     def __init__(
         self, inline_keyboard: List[List[InlineKeyboardButton]] = None, row_width: int = 3,

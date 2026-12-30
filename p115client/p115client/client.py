@@ -50,10 +50,8 @@ try:
 except ImportError:
     from json import dumps as _dumps, loads
     dumps = lambda o, /: _dumps(o, ensure_ascii=False).encode("utf-8")
-from p115cipher import (
-    rsa_encrypt, rsa_decrypt, ecdh_aes_encrypt, ecdh_aes_decrypt, 
-    ecdh_encode_token, make_upload_payload, 
-)
+from p115ecdhcipher import ecdh_aes_encrypt, ecdh_aes_decrypt, make_upload_payload
+from p115rsacipher import encrypt, decrypt
 from p115oss import upload_file
 from p115pickcode import to_id, to_pickcode
 from property import locked_cacheproperty
@@ -79,7 +77,7 @@ CRE_SET_COOKIE: Final = re_compile(r"[0-9a-f]{32}=[0-9a-f]{32}.*")
 CRE_COOKIES_UID_search: Final = re_compile(r"(?<=\bUID=)[^\s;]+").search
 CRE_AREA_DATA_search: Final = re_compile(r"(?<=n=)\{[\s\S]+?\}(?=;)").search
 
-_default_k_ec = {"k_ec": ecdh_encode_token(0).decode()}
+_default_k_ec = {"k_ec": "HQMOgKF43O7OzaN33hKNAHMAAAAAAAAAjtndz1WuYe1G6hIaHPyBAAEAAAAMfvVI"}
 _default_code_verifier = "0" * 64
 _default_code_challenge = b64encode(md5(b"0" * 64).digest()).decode()
 _default_code_challenge_method = "md5"
@@ -1239,8 +1237,8 @@ class ClientRequestMixin:
                 password = "..."
                 # 密码需要经过 sha1 处理后拼接一个时间后缀
                 text = f"{hashlib.sha1(password.encode('utf-8')).hexdigest()}_{int(time.time())}"
-                # 最终上传的密码密文，假设其中的 rsa_encrypt 是 RSA 加密函数
-                passwd = base64.b64encode(rsa_encrypt(text)).decode()
+                # 最终上传的密码密文，假设其中的 encrypt 是 RSA 加密函数
+                passwd = base64.b64encode(encrypt(text)).decode()
 
         :payload:
             - account: str 💡 115 账号或手机号
@@ -2909,6 +2907,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         *, 
@@ -2921,6 +2920,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         *, 
@@ -2932,6 +2932,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         *, 
@@ -2941,6 +2942,7 @@ class P115OpenClient(ClientRequestMixin):
         """获取文件的下载链接，此接口是对 ``download_url_info`` 的封装
 
         :param pickcode: id 或者提取码
+        :param share_id: 共享 id
         :param strict: 如果为 True，当目标是目录时，会抛出 IsADirectoryError 异常
         :param user_agent: 如果不为 None，则作为请求头 "user-agent" 的值
         :param async_: 是否异步
@@ -2951,7 +2953,7 @@ class P115OpenClient(ClientRequestMixin):
         pickcode = self.to_pickcode(pickcode)
         def gen_step():
             resp = yield self.download_url_info_open(
-                pickcode, 
+                {"pick_code": pickcode, "share_id": share_id}, 
                 user_agent=user_agent, 
                 async_=async_, 
                 **request_kwargs, 
@@ -2992,6 +2994,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         m3u8_first: bool = False, 
         user_agent: str = "", 
         *, 
@@ -3004,6 +3007,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         m3u8_first: bool = False, 
         user_agent: str = "", 
         *, 
@@ -3015,6 +3019,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         m3u8_first: bool = False, 
         user_agent: str = "", 
         *, 
@@ -3025,6 +3030,7 @@ class P115OpenClient(ClientRequestMixin):
 
         :param client: 115 客户端或 cookies
         :param pickcode: 提取码或者 id
+        :param share_id: 共享 id
         :param m3u8_first: 是否优先返回 m3u8 链接
         :param user_agent: 下载链接的请求头中的 "user-agent"
         :param async_: 是否异步
@@ -3036,7 +3042,7 @@ class P115OpenClient(ClientRequestMixin):
         def gen_step():
             if m3u8_first:
                 resp = yield self.fs_video_open(
-                    pickcode, 
+                    {"pick_code": pickcode, "share_id": share_id}, 
                     local=0, 
                     user_agent=user_agent, 
                     async_=async_, 
@@ -3061,7 +3067,7 @@ class P115OpenClient(ClientRequestMixin):
                         headers=resp["headers"], 
                     )
             resp = yield self.fs_video_open(
-                pickcode, 
+                {"pick_code": pickcode, "share_id": share_id}, 
                 local=1, 
                 user_agent=user_agent, 
                 async_=async_, 
@@ -3088,6 +3094,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcodes: int | str | Iterable[int | str], 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         *, 
@@ -3100,6 +3107,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcodes: int | str | Iterable[int | str], 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         *, 
@@ -3111,6 +3119,7 @@ class P115OpenClient(ClientRequestMixin):
         self, 
         pickcodes: int | str | Iterable[int | str], 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         *, 
@@ -3120,6 +3129,7 @@ class P115OpenClient(ClientRequestMixin):
         """批量获取文件的下载链接，此接口是对 ``download_url_info`` 的封装
 
         :param pickcodes: 提取码，多个用逗号 "," 隔开
+        :param share_id: 共享 id
         :param strict: 如果为 True，当目标是目录时，会直接忽略
         :param user_agent: 如果不为 None，则作为请求头 "user-agent" 的值
         :param async_: 是否异步
@@ -3133,7 +3143,7 @@ class P115OpenClient(ClientRequestMixin):
             pickcodes = ",".join(map(self.to_pickcode, pickcodes))
         def gen_step():
             resp = yield self.download_url_info_open(
-                pickcodes, 
+                {"pick_code": pickcodes, "share_id": share_id}, 
                 user_agent=user_agent, 
                 async_=async_, 
                 **request_kwargs, 
@@ -3214,12 +3224,15 @@ class P115OpenClient(ClientRequestMixin):
 
         :payload:
             - pick_code: str 💡 提取码，多个用逗号 "," 隔开
+            - share_id: int | str = 0 💡 共享 id
         """
         api = complete_url("/open/ufile/downurl", base_url)
         if isinstance(payload, str):
             payload = {"pick_code": payload}
         elif isinstance(payload, int):
             payload = {"pick_code": self.to_pickcode(payload)}
+        if "pick_code" not in payload and "pickcode" in payload:
+            payload["pick_code"] = payload["pickcode"]
         headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
         if user_agent is None:
             headers.setdefault("user-agent", "")
@@ -3995,7 +4008,7 @@ class P115OpenClient(ClientRequestMixin):
         :payload:
             - pick_code: str 💡 文件提取码
             - pickcode: str 💡 提取码，和 ``pick_code`` 只需提供其一
-            - share_id: int | str = <default> 💡 共享 id，获取共享文件播放地址所需
+            - share_id: int | str = 0 💡 共享 id，获取共享文件播放地址所需
             - local: 0 | 1 = 0 💡 是否本地，如果为 1，则只返回源文件下载链接，否则只返回 m3u8 文件下载链接
         """
         api = complete_url("/open/video/play", base_url)
@@ -6877,14 +6890,14 @@ class P115Client(P115OpenClient):
             json = json_maybe_decrypt_loads(content)
             if data := json.get("data"):
                 try:
-                    json["data"] = json_loads(rsa_decrypt(data))
+                    json["data"] = json_loads(decrypt(data))
                 except Exception:
                     pass
             return json
         request_kwargs.setdefault("parse", parse)
         return self.request(
             url=api, 
-            data={"data": rsa_encrypt(dumps(payload)).decode("ascii")}, 
+            data={"data": encrypt(dumps(payload)).decode("ascii")}, 
             async_=async_, 
             **request_kwargs, 
         )
@@ -8739,6 +8752,7 @@ class P115Client(P115OpenClient):
             - pickcode: str 💡 提取码
             - page: int = 1 💡 第几页
             - per_page: int = 5000 💡 每页大小，目前最大为 5000
+            - share_id: int | str = 0 💡 共享 id
         """
         api = complete_url(f"/files/downfiles", base_url)
         if isinstance(payload, str):
@@ -8799,6 +8813,7 @@ class P115Client(P115OpenClient):
             - pickcode: str 💡 提取码
             - page: int = 1 💡 第几页
             - per_page: int = 5000 💡 每页大小，目前最大为 5000
+            - share_id: int | str = 0 💡 共享 id
         """
         if app in ("", "web", "desktop", "chrome"):
             api = complete_url(f"/app/{version}/chrome/downfiles", base_url)
@@ -8856,6 +8871,7 @@ class P115Client(P115OpenClient):
             - pickcode: str 💡 提取码
             - page: int = 1 💡 第几页
             - per_page: int = 5000 💡 每页大小，目前最大为 5000
+            - share_id: int | str = 0 💡 共享 id
         """
         api = complete_url(f"/files/downfolders", base_url)
         if isinstance(payload, str):
@@ -8913,6 +8929,7 @@ class P115Client(P115OpenClient):
             - pickcode: str 💡 提取码
             - page: int = 1 💡 第几页
             - per_page: int = 5000 💡 每页大小，目前最大为 5000
+            - share_id: int | str = 0 💡 共享 id
         """
         if app in ("", "web", "desktop", "chrome"):
             api = complete_url(f"/app/{version}/chrome/downfolders", base_url)
@@ -8971,7 +8988,7 @@ class P115Client(P115OpenClient):
 
         :payload:
             - pickcode: str 💡 提取码
-            - share_id: int | str 💡 共享 id
+            - share_id: int | str = 0 💡 共享 id
         """
         if app in ("", "web", "desktop", "chrome"):
             api = complete_url(f"/app/chrome/downfolder", base_url)
@@ -8988,6 +9005,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         share_code: str = "", 
@@ -9002,6 +9020,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         share_code: str = "", 
@@ -9015,6 +9034,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         share_code: str = "", 
@@ -9026,6 +9046,7 @@ class P115Client(P115OpenClient):
         """获取文件的下载链接
 
         :param pickcode: 提取码
+        :param share_id: 共享 id
         :param strict: 如果为 True，当目标是目录时，会抛出 IsADirectoryError 异常
         :param user_agent: 如果不为 None，则作为请求头 "user-agent" 的值
         :param share_code: 分享码、分享口令或者分享链接
@@ -9038,6 +9059,7 @@ class P115Client(P115OpenClient):
         if app == "open":
             return self.download_url_open(
                 pickcode, 
+                share_id=share_id, 
                 strict=strict, 
                 user_agent=user_agent, 
                 async_=async_, 
@@ -9058,6 +9080,7 @@ class P115Client(P115OpenClient):
             if app in ("web2", "video"):
                 resp = yield self.download_url_web2(
                     pickcode, 
+                    share_id=share_id, 
                     user_agent=user_agent, 
                     async_=async_, 
                     **request_kwargs, 
@@ -9077,6 +9100,7 @@ class P115Client(P115OpenClient):
             elif app in ("", "web", "desktop", "aps"):
                 resp = yield self.download_url_web(
                     pickcode, 
+                    share_id=share_id, 
                     user_agent=user_agent, 
                     async_=async_, 
                     **request_kwargs, 
@@ -9106,6 +9130,7 @@ class P115Client(P115OpenClient):
             else:
                 resp = yield self.download_url_app(
                     pickcode, 
+                    share_id=share_id, 
                     user_agent=user_agent, 
                     app=app, 
                     async_=async_, 
@@ -9156,6 +9181,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         user_agent: str = "", 
         app: str = "web", 
         *, 
@@ -9168,6 +9194,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         user_agent: str = "", 
         app: str = "web", 
         *, 
@@ -9179,6 +9206,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         user_agent: str = "", 
         app: str = "web", 
         *, 
@@ -9188,6 +9216,7 @@ class P115Client(P115OpenClient):
         """获取文档的下载链接，最大支持 200 MB
 
         :param pickcode: 提取码或者 id
+        :param share_id: 共享 id
         :param user_agent: 下载链接的请求头中的 "user-agent"
         :param app: 使用指定 app（设备）的接口
         :param async_: 是否异步
@@ -9204,7 +9233,7 @@ class P115Client(P115OpenClient):
                 request_kwargs["app"] = app
                 request_kwargs["user_agent"] = user_agent
             resp = yield fs_document(
-                self.to_pickcode(pickcode), 
+                {"pickcode": self.to_pickcode(pickcode), "share_id": share_id}, 
                 async_=async_, 
                 **request_kwargs, 
             )
@@ -9233,6 +9262,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         user_agent: str = "", 
         *, 
         async_: Literal[False] = False, 
@@ -9244,6 +9274,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         user_agent: str = "", 
         *, 
         async_: Literal[True], 
@@ -9254,6 +9285,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         user_agent: str = "", 
         *, 
         async_: Literal[False, True] = False, 
@@ -9262,6 +9294,7 @@ class P115Client(P115OpenClient):
         """获取图片的下载链接
 
         :param pickcode: 提取码
+        :param share_id: 共享 id
         :param user_agent: 下载链接的请求头中的 "user-agent"
         :param async_: 是否异步
         :param request_kwargs: 其它请求参数
@@ -9270,7 +9303,7 @@ class P115Client(P115OpenClient):
         """
         def gen_step():
             resp = yield self.fs_image(
-                self.to_pickcode(pickcode), 
+                {"pickcode": self.to_pickcode(pickcode), "share_id": share_id}, 
                 user_agent=user_agent, 
                 async_=async_, 
                 **request_kwargs, 
@@ -9292,6 +9325,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         app: str = "web", 
         *, 
         async_: Literal[False] = False, 
@@ -9303,6 +9337,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         app: str = "web", 
         *, 
         async_: Literal[True], 
@@ -9313,6 +9348,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         app: str = "web", 
         *, 
         async_: Literal[False, True] = False, 
@@ -9321,6 +9357,7 @@ class P115Client(P115OpenClient):
         """获取音乐文件的下载链接
 
         :param pickcode: 提取码
+        :param share_id: 共享 id
         :param app: 使用此设备的接口
         :param async_: 是否异步
         :param request_kwargs: 其余请求参数
@@ -9334,7 +9371,7 @@ class P115Client(P115OpenClient):
                 fs_music = self.fs_music_app
                 request_kwargs["app"] = app
             resp = yield fs_music(
-                self.to_pickcode(pickcode), 
+                {"pickcode": self.to_pickcode(pickcode), "share_id": share_id}, 
                 async_=async_, 
                 **request_kwargs, 
             )
@@ -9352,6 +9389,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         m3u8_first: bool = False, 
         user_agent: str = "", 
         app: str = "android", 
@@ -9365,6 +9403,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         m3u8_first: bool = False, 
         user_agent: str = "", 
         app: str = "android", 
@@ -9377,6 +9416,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcode: str | int, 
         /, 
+        share_id: int = 0, 
         m3u8_first: bool = False, 
         user_agent: str = "", 
         app: str = "android", 
@@ -9391,6 +9431,7 @@ class P115Client(P115OpenClient):
 
         :param client: 115 客户端或 cookies
         :param pickcode: 提取码或者 id
+        :param share_id: 共享 id
         :param m3u8_first: 是否优先返回 m3u8 链接
         :param user_agent: 下载链接的请求头中的 "user-agent"
         :param app: 使用指定 app（设备）的接口
@@ -9402,6 +9443,7 @@ class P115Client(P115OpenClient):
         if app == "open":
             return self.download_url_video_open(
                 pickcode, 
+                share_id=share_id, 
                 m3u8_first=m3u8_first, 
                 user_agent=user_agent, 
                 app=app, 
@@ -9410,10 +9452,10 @@ class P115Client(P115OpenClient):
             )
         pickcode = self.to_pickcode(pickcode)
         def gen_step():
-            if app in ("", "web", "desktop", "aps"):
+            if app in ("web", "desktop", "aps"):
                 if m3u8_first:
                     resp = yield self.fs_video(
-                        pickcode, 
+                        {"pickcode": pickcode, "share_id": share_id}, 
                         local=0, 
                         user_agent=user_agent, 
                         async_=async_, 
@@ -9434,7 +9476,7 @@ class P115Client(P115OpenClient):
                             headers={"user_agent": user_agent, "cookie": str(self.cookies_str)}, 
                         )
                 resp = yield self.fs_video(
-                    pickcode, 
+                    {"pickcode": pickcode, "share_id": share_id}, 
                     local=1, 
                     user_agent=user_agent, 
                     async_=async_, 
@@ -9456,7 +9498,7 @@ class P115Client(P115OpenClient):
             else:
                 if m3u8_first:
                     resp = yield self.fs_video_app(
-                        pickcode, 
+                        {"pickcode": pickcode, "share_id": share_id}, 
                         local=0, 
                         user_agent=user_agent, 
                         async_=async_, 
@@ -9481,7 +9523,7 @@ class P115Client(P115OpenClient):
                             headers=resp["headers"], 
                         )
                 resp = yield self.fs_video_app(
-                    pickcode, 
+                    {"pickcode": pickcode, "share_id": share_id}, 
                     local=1, 
                     user_agent=user_agent, 
                     async_=async_, 
@@ -9508,6 +9550,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcodes: int | str | Iterable[int | str], 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         app: str = "os_windows", 
@@ -9521,6 +9564,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcodes: int | str | Iterable[int | str], 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         app: str = "os_windows", 
@@ -9533,6 +9577,7 @@ class P115Client(P115OpenClient):
         self, 
         pickcodes: int | str | Iterable[int | str], 
         /, 
+        share_id: int = 0, 
         strict: bool = True, 
         user_agent: None | str = None, 
         app: str = "os_windows", 
@@ -9543,6 +9588,7 @@ class P115Client(P115OpenClient):
         """批量获取文件的下载链接
 
         :param pickcodes: 提取码，多个用逗号 "," 隔开
+        :param share_id: 共享 id
         :param strict: 如果为 True，当目标是目录时，会直接忽略
         :param user_agent: 如果不为 None，则作为请求头 "user-agent" 的值
         :param app: 使用此设备的接口，要么是 "open"，要么是 "chrome"（或者其他任何值）
@@ -9554,6 +9600,7 @@ class P115Client(P115OpenClient):
         if app == "open":
             return self.download_urls_open(
                 pickcodes, 
+                share_id=share_id, 
                 strict=strict, 
                 user_agent=user_agent, 
                 async_=async_, 
@@ -9590,7 +9637,7 @@ class P115Client(P115OpenClient):
                 if len(pcs) == 1:
                     pickcodes += ",0"
                 resp = yield self.download_url_web(
-                    pickcodes, 
+                    {"pickcode": pickcodes, "share_id": share_id}, 
                     user_agent=user_agent, 
                     async_=async_, 
                     **request_kwargs, 
@@ -9618,7 +9665,7 @@ class P115Client(P115OpenClient):
                 else:
                     pickcodes = ",".join(map(self.to_pickcode, pickcodes))
                 resp = yield self.download_url_app(
-                    pickcodes, 
+                    {"pickcode": pickcodes, "share_id": share_id}, 
                     user_agent=user_agent, 
                     async_=async_, 
                     **request_kwargs, 
@@ -9706,7 +9753,7 @@ class P115Client(P115OpenClient):
         :payload:
             - pickcode: str  💡 如果 ``app`` 为 "chrome"，则可以接受多个，多个用逗号 "," 隔开
             - pick_code: str 💡 如果不用 ``pickcode``，那就用 ``pick_code``
-            - share_id: int | str = <default> 💡 共享 id
+            - share_id: int | str = 0 💡 共享 id
             - user_id: int = <default>
         """
         if app in ("", "chrome", "web", "desktop", "aps"):
@@ -9721,7 +9768,7 @@ class P115Client(P115OpenClient):
             # NOTE: 只允许桌面端应用
             if not app.startswith("os_"):
                 app = "os_" + app
-            api = complete_url("/2.0/ufile/downurl", base_url=base_url, app=app)
+            api = complete_url("/ufile/downurl", base_url=base_url, app=app)
             if isinstance(payload, str):
                 payload = {"pickcode": payload}
             elif isinstance(payload, int):
@@ -9732,7 +9779,7 @@ class P115Client(P115OpenClient):
             payload["pickcode"] = ",".join(map(normalize_pickcode, payload["pickcode"].split(",")))
             request_kwargs.setdefault("ecdh_encrypt", True)
         else:
-            api = complete_url("/2.0/ufile/download", base_url=base_url, app=app)
+            api = complete_url("/2.0/ufile/download", base_url=base_url, app=app, without_mini_app=True)
             if isinstance(payload, str):
                 payload = {"pick_code": payload}
             elif isinstance(payload, int):
@@ -9748,11 +9795,11 @@ class P115Client(P115OpenClient):
         def parse(_, content: bytes, /) -> dict:
             json = json_maybe_decrypt_loads(content)
             if json["state"] and (data := json.get("data")):
-                json["data"] = json_loads(rsa_decrypt(data))
+                json["data"] = json_loads(decrypt(data))
             json["headers"] = headers
             return json
         request_kwargs.setdefault("parse", parse)
-        request_kwargs["data"] = {"data": rsa_encrypt(dumps(payload)).decode("ascii")}
+        request_kwargs["data"] = {"data": encrypt(dumps(payload)).decode("ascii")}
         return self.request(
             url=api, 
             method="POST", 
@@ -9842,10 +9889,14 @@ class P115Client(P115OpenClient):
             - local: 0 | 1 = 1 💡 如果为 1，响应没有 "set-cookie" 头，当 ``method="POST"`` 时似乎无效
             - dl: 0 | 1 = 0    💡 如果为 1，通过请求 "file_url_302" 字段给的链接，可获取下载链接，当 ``method="POST"`` 时似乎有 BUG
             - from_play: 0 | 1 = <default>
+            - share_id: int | str = 0 💡 共享 id
+            - user_id: int = <default>
         """
         api = complete_url("/files/download", base_url=base_url)
         if not isinstance(payload, dict):
             payload = {"pickcode": self.to_pickcode(payload)}
+        if "pickcode" not in payload and "pick_code" in payload:
+            payload["pickcode"] = payload["pick_code"]
         payload.setdefault("local", local)
         headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
         if user_agent is None:
@@ -9857,8 +9908,8 @@ class P115Client(P115OpenClient):
             json = json_maybe_decrypt_loads(content)
             if is_post:
                 if json["state"] and (data := json.get("data")):
-                    json["data"] = json_loads(rsa_decrypt(data))
-            for k, v in iter_items(resp.headers):
+                    json["data"] = json_loads(decrypt(data))
+            for k, v in resp.headers.items():
                 if k.lower() == "set-cookie" and CRE_SET_COOKIE.match(v) is not None:
                     headers["cookie"] = v
                     break
@@ -9866,7 +9917,7 @@ class P115Client(P115OpenClient):
             return json
         request_kwargs.setdefault("parse", parse)
         if is_post:
-            request_kwargs["data"] = {"data": rsa_encrypt(dumps(payload)).decode("ascii")}
+            request_kwargs["data"] = {"data": encrypt(dumps(payload)).decode("ascii")}
             return self.request(
                 url=api, 
                 method="POST", 
@@ -9923,10 +9974,14 @@ class P115Client(P115OpenClient):
 
         :payload:
             - pickcode: str
+            - share_id: int | str = 0 💡 共享 id
+            - user_id: int = <default>
         """
         api = complete_url(base_url=base_url, query={"ct": "download", "ac": "video"})
         if not isinstance(payload, dict):
             payload = {"pickcode": self.to_pickcode(payload)}
+        if "pickcode" not in payload and "pick_code" in payload:
+            payload["pickcode"] = payload["pick_code"]
         headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
         if user_agent is None:
             headers.setdefault("user-agent", "")
@@ -9941,7 +9996,7 @@ class P115Client(P115OpenClient):
                     "response": {"status": resp.status, "headers": dict(resp.headers)}, 
                 }
             json = {"state": True, "url": resp.headers["location"]}
-            for k, v in iter_items(resp.headers):
+            for k, v in resp.headers.items():
                 if k.lower() == "set-cookie" and CRE_SET_COOKIE.match(v) is not None:
                     headers["cookie"] = v
                     break
@@ -10349,7 +10404,7 @@ class P115Client(P115OpenClient):
             headers["user-agent"] = user_agent
         def parse(resp, content: bytes, /) -> dict:
             json = json_maybe_decrypt_loads(content)
-            for k, v in iter_items(resp.headers):
+            for k, v in resp.headers.items():
                 if k.lower() == "set-cookie" and CRE_SET_COOKIE.match(v) is not None:
                     headers["cookie"] = v
                     break
@@ -12548,12 +12603,15 @@ class P115Client(P115OpenClient):
 
         :payload:
             - pickcode: str
+            - share_id: int | str = 0
         """
         api = complete_url("/files/document", base_url=base_url)
         if isinstance(payload, str):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
             payload = {"pickcode": self.to_pickcode(payload)}
+        if "pickcode" not in payload and "pick_code" in payload:
+            payload["pickcode"] = payload["pick_code"]
         return self.request(url=api, params=payload, async_=async_, **request_kwargs)
 
     @overload
@@ -12605,12 +12663,15 @@ class P115Client(P115OpenClient):
 
         :payload:
             - pickcode: str
+            - share_id: int | str = 0
         """
         api = complete_url("/files/document", base_url=base_url, app=app)
         if isinstance(payload, str):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
             payload = {"pickcode": self.to_pickcode(payload)}
+        if "pickcode" not in payload and "pick_code" in payload:
+            payload["pickcode"] = payload["pick_code"]
         headers = request_kwargs["headers"] = dict(request_kwargs.get("headers") or ())
         if user_agent is None:
             headers.setdefault("user-agent", "")
@@ -13189,7 +13250,7 @@ class P115Client(P115OpenClient):
         .. hint::
             当一个 cookies 被另一个更新的登录所失效，并不意味着这个 cookies 就直接不可用了。
 
-            如果你使用的是 ``proapi`` 下的接口，则会让你重新登录。但是 ``webapi```、``aps`` 等之下的接口，却依然可以正常使用。具体哪些失效，哪些还正常，请自行试验总结。这就意味着可以设计一种同一设备多 cookies 做池的分流策略。
+            如果你使用的是 ``proapi`` 下的接口，则会让你重新登录。但是 ``webapi``、``aps`` 等之下的接口，却依然可以正常使用。具体哪些失效，哪些还正常，请自行试验总结。这就意味着可以设计一种同一设备多 cookies 做池的分流策略。
 
         .. hint::
             对于普通的文件系统，我们只允许任何一个目录中不可有相同的名字，但是 115 网盘中却可能有重复：
@@ -14977,7 +15038,7 @@ class P115Client(P115OpenClient):
             - pick_code: str
             - fetch: str = "one"
             - category: int = 1 💡 类型：1:视频 3:音频
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
         """
         api = complete_url("/files/history", base_url=base_url)
         if isinstance(payload, str):
@@ -15031,7 +15092,7 @@ class P115Client(P115OpenClient):
             - pick_code: str
             - fetch: str = "one"
             - category: int = 1
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
         """
         api = complete_url("/history", base_url=base_url, app=app)
         if isinstance(payload, str):
@@ -15708,7 +15769,7 @@ class P115Client(P115OpenClient):
             - op: str = "update" 💡 操作类型，具体有哪些还需要再研究
             - category: int = 1  💡 类型：1:视频 3:音频
             - definition: int = <default> 💡 视频清晰度
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
             - time: int = <default> 💡 播放时间点（用来向服务器同步播放进度）
             - watch_end: int = <default> 💡 视频是否播放播放完毕 0:未完毕 1:完毕
             - ...（其它未找全的参数）
@@ -15766,7 +15827,7 @@ class P115Client(P115OpenClient):
             - op: str = "update" 💡 操作类型，具体有哪些还需要再研究
             - category: int = 1
             - definition: int = <default> 💡 视频清晰度
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
             - time: int = <default> 💡 播放时间点（用来向服务器同步播放进度）
             - watch_end: int = <default> 💡 视频是否播放播放完毕 0:未完毕 1:完毕
             - ...（其它未找全的参数）
@@ -15828,7 +15889,7 @@ class P115Client(P115OpenClient):
         :payload:
             - pickcode: str  💡 同 ``pick_code``，优先级较高
             - pick_code: str 💡 同 ``pickcode``
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
             - local: 0 | 1 = 1
         """
         api = complete_url("/files/image", base_url=base_url)
@@ -19550,7 +19611,7 @@ class P115Client(P115OpenClient):
 
         :payload:
             - pickcode: str 💡 提取码
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
         """
         api = complete_url("/files/preview", base_url=base_url)
         if isinstance(payload, str):
@@ -19599,7 +19660,7 @@ class P115Client(P115OpenClient):
 
         :payload:
             - pickcode: str 💡 提取码
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
         """
         api = complete_url("/files/preview", base_url=base_url, app=app)
         if isinstance(payload, str):
@@ -21125,7 +21186,7 @@ class P115Client(P115OpenClient):
             - pickcode: str
             - preview_type: str = "file" 💡 file:文件 doc:文档 video:视频 music:音乐 pic:图片
             - module: int = 10
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
         """
         api = complete_url("/files/supervision", base_url=base_url)
         if isinstance(payload, str):
@@ -21177,9 +21238,9 @@ class P115Client(P115OpenClient):
             - pickcode: str
             - preview_type: str = "file" 💡 file:文件 doc:文档 video:视频 music:音乐 pic:图片
             - module: int = 10
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
         """
-        api = complete_url("/files/supervision", base_url=base_url, app=app)
+        api = complete_url("/files/supervision", base_url=base_url, app=app, without_os_app=True)
         if isinstance(payload, str):
             payload = {"pickcode": payload}
         elif isinstance(payload, int):
@@ -21227,7 +21288,7 @@ class P115Client(P115OpenClient):
 
         :payload:
             - pickcode: str 💡 提取码，多个用逗号 "," 隔开
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
         """
         api = complete_url("/files/supervision_list", base_url=base_url)
         if isinstance(payload, str):
@@ -21282,7 +21343,7 @@ class P115Client(P115OpenClient):
         :payload:
             - pickcode: str 💡 提取码，多个用逗号 "," 隔开
             - preview_type: str = "file" 💡 file:文件 doc:文档 video:视频 music:音乐 pic:图片
-            - share_id: int | str = <default>
+            - share_id: int | str = 0
         """
         api = complete_url("/files/supervision_list", base_url=base_url, app=app)
         if isinstance(payload, str):
@@ -21501,7 +21562,7 @@ class P115Client(P115OpenClient):
         :payload:
             - pickcode: str 💡 提取码
             - pick_code: str 💡 提取码，和 ``pickcode`` 只需提供其一
-            - share_id: int | str = <default> 💡 共享 id
+            - share_id: int | str = 0 💡 共享 id
             - local: 0 | 1 = 1
             - supports_origin_file: 0 | 1 = <default>
         """
@@ -21518,7 +21579,7 @@ class P115Client(P115OpenClient):
             headers["user-agent"] = user_agent
         def parse(resp, content: bytes, /) -> dict:
             json = json_maybe_decrypt_loads(content)
-            for k, v in iter_items(resp.headers):
+            for k, v in resp.headers.items():
                 if k.lower() == "set-cookie" and CRE_SET_COOKIE.match(v) is not None:
                     headers["cookie"] = v
                     break
@@ -21579,7 +21640,7 @@ class P115Client(P115OpenClient):
         :payload:
             - pickcode: str 💡 提取码
             - pick_code: str 💡 提取码，和 ``pickcode`` 只需提供其一
-            - share_id: int | str = <default> 💡 共享 id
+            - share_id: int | str = 0 💡 共享 id
             - local: 0 | 1 = 0 💡 是否本地，如果为 1，则只返回源文件下载链接，否则只返回 m3u8 文件下载链接
             - user_id: int | str = <default> 💡 用户 id，可以随便乱填
         """
@@ -21610,11 +21671,11 @@ class P115Client(P115OpenClient):
         def parse(_, content: bytes, /) -> dict:
             json = json_maybe_decrypt_loads(content)
             if json["state"] or json.get("errno") == 409:
-                json["data"] = json_loads(rsa_decrypt(json["data"]))
+                json["data"] = json_loads(decrypt(json["data"]))
             json["headers"] = headers
             return json
         request_kwargs.setdefault("parse", parse)
-        request_kwargs["data"] = {"data": rsa_encrypt(dumps(payload)).decode("ascii")}
+        request_kwargs["data"] = {"data": encrypt(dumps(payload)).decode("ascii")}
         return self.request(
             url=api, 
             method="POST", 
@@ -29153,10 +29214,10 @@ class P115Client(P115OpenClient):
             def parse(_, content: bytes, /) -> dict:
                 json = json_maybe_decrypt_loads(content)
                 if json["state"] and (data := json.get("data")):
-                    json["data"] = json_loads(rsa_decrypt(data))
+                    json["data"] = json_loads(decrypt(data))
                 return json
             request_kwargs.setdefault("parse", parse)
-            payload = {"data": rsa_encrypt(dumps(payload)).decode()}
+            payload = {"data": encrypt(dumps(payload)).decode()}
             return self.request(url=api, method="POST", data=payload, async_=async_, **request_kwargs)
         else:
             # NOTE: 使用 GET 请求方法，似乎只允许桌面端应用（不然会提示操作失败），获取链接时不会触发转存👍
@@ -30415,10 +30476,10 @@ class P115Client(P115OpenClient):
             def parse(_, content: bytes, /) -> dict:
                 json = json_maybe_decrypt_loads(content)
                 if json["state"] and (data := json.get("data")):
-                    json["data"] = json_loads(rsa_decrypt(data))
+                    json["data"] = json_loads(decrypt(data))
                 return json
             request_kwargs.setdefault("parse", parse)
-            payload = {"data": rsa_encrypt(dumps(payload)).decode()}
+            payload = {"data": encrypt(dumps(payload)).decode()}
         else:
             api = complete_url("/2.0/share/skip_login_downurl", base_url=base_url, app=app)
         request, request_kwargs = get_request(
@@ -34930,7 +34991,7 @@ class P115Client(P115OpenClient):
             headers["user-agent"] = user_agent
         def parse(resp, content: bytes, /) -> dict:
             json = json_maybe_decrypt_loads(content)
-            for k, v in iter_items(resp.headers):
+            for k, v in resp.headers.items():
                 if k.lower() == "set-cookie" and CRE_SET_COOKIE.match(v) is not None:
                     headers["cookie"] = v
                     break
