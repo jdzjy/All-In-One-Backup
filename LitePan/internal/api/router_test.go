@@ -13,9 +13,13 @@ import (
 	"testing/fstest"
 	"time"
 
+	_ "litepan/drivers/WebDAV"
+	"litepan/internal/account"
+	"litepan/internal/automation"
 	"litepan/internal/domain"
 	"litepan/internal/notification"
 	"litepan/internal/store"
+	"litepan/internal/strm"
 )
 
 func TestSPAHandlerCompressedAsset(t *testing.T) {
@@ -30,8 +34,9 @@ func TestSPAHandlerCompressedAsset(t *testing.T) {
 	}
 
 	fsys := fstest.MapFS{
-		"index.html":       {Data: []byte("<main>LitePan</main>")},
-		"assets/app.js.gz": {Data: compressed.Bytes()},
+		"index.html":             {Data: []byte("<main>LitePan</main>")},
+		"assets/app.js.gz":       {Data: compressed.Bytes()},
+		"static/img/logo.svg.gz": {Data: compressed.Bytes()},
 	}
 	handler := spaHandler(fsys)
 
@@ -82,6 +87,20 @@ func TestSPAHandlerCompressedAsset(t *testing.T) {
 		}
 	})
 
+	t.Run("非assets压缩资源不设immutable强缓存", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/static/img/logo.svg", nil)
+		request.Header.Set("Accept-Encoding", "gzip")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d", response.Code)
+		}
+		if got := response.Header().Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("Cache-Control = %q, want no-cache", got)
+		}
+	})
+
 	t.Run("前端深链回退首页", func(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/admin/settings", nil)
 		response := httptest.NewRecorder()
@@ -97,6 +116,30 @@ func TestSPAHandlerCompressedAsset(t *testing.T) {
 			t.Fatalf("body = %q", got)
 		}
 	})
+}
+
+func TestSPAIconCache(t *testing.T) {
+	for _, path := range []string{"/logos/local.png", "/favicon.ico"} {
+		serve := func(content, previous string) *httptest.ResponseRecorder {
+			handler := spaHandler(fstest.MapFS{path[1:]: {Data: []byte(content)}})
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("If-None-Match", previous)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			return w
+		}
+		first := serve("old", "")
+		tag := first.Header().Get("ETag")
+		if tag == "" || first.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatalf("%s 缺少缓存校验头 %v", path, first.Header())
+		}
+		if same := serve("old", tag); same.Code != http.StatusNotModified || same.Body.Len() != 0 {
+			t.Fatalf("%s 未复用缓存，状态码 %d", path, same.Code)
+		}
+		if next := serve("new", tag); next.Code != http.StatusOK || next.Body.String() != "new" || next.Header().Get("ETag") == tag {
+			t.Fatalf("%s 同大小图标替换后未更新", path)
+		}
+	}
 }
 
 func TestAcceptsGzip(t *testing.T) {
@@ -222,6 +265,118 @@ func (r *sseRecorder) body() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.Body.String()
+}
+
+func TestDashboardOverview(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, store.Options{Memory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	repos := store.New(db)
+	id, err := repos.Accounts.Create(ctx, &domain.Account{
+		Name: "测试存储", DriverType: "webdav", IsActive: true, IsDefault: true, Config: `{"password":"private-value"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repos.StrmTasks.Create(ctx, &domain.StrmTask{
+		AccountID: id, Name: "电影库", LastScanStatus: "partial", Status: domain.StrmStatusRunning,
+		Path: "/private-value", ErrorMessage: "private-value",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	taskID, err := repos.StrmTasks.Create(ctx, &domain.StrmTask{
+		AccountID: id, Name: "剧集库", Status: domain.StrmStatusActive,
+		ScanMode: domain.StrmScanModeIncrementalUpdate, ScheduleMode: domain.StrmScheduleWindow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repos.StrmTasks.UpdateScan(ctx, taskID, domain.StrmScanPatch{
+		Status: domain.StrmStatusActive, LastScan: now, LastScanStatus: "ok",
+		GeneratedCount: 12, UpdatedCount: 3, RemovedCount: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repos.StrmTasks.Create(ctx, &domain.StrmTask{
+		AccountID: id, Name: "手动扫描", Status: domain.StrmStatusActive, ScheduleMode: domain.StrmScheduleManual,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []domain.AutomationRule{
+		{Name: "定时", Status: "running", TriggerType: "daily", NextRunAt: now.Add(time.Hour),
+			Actions:       []byte(`[{"type":"strm","name":"电影库","params":{"url":"private-value"}},{"type":"notify","condition":"always"}]`),
+			TriggerConfig: []byte(`{"key":"private-value"}`)},
+		{Name: "稍后", Status: "running", TriggerType: "interval", NextRunAt: now.Add(2 * time.Hour), LastRunAt: now.Add(-time.Hour)},
+		{Name: "暂停", Status: "paused", TriggerType: "daily", NextRunAt: now.Add(time.Minute)},
+		{Name: "事件", Status: "running", TriggerType: "webhook", NextRunAt: now.Add(time.Minute),
+			Actions:   []byte(`[{"type":"notify","name":"事件通知","params":{"url":"private-value"}}]`),
+			LastRunAt: now.Add(-time.Minute), LastRunStatus: "success", LastRunMessage: "private-value"},
+		{Name: "过期", Status: "running", TriggerType: "advanced", NextRunAt: now.Add(-time.Minute)},
+	} {
+		if _, err := repos.AutomationRules.Create(ctx, &rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 5 {
+		if _, err := repos.Notifications.Create(ctx, &domain.Notification{Title: "通知", IsRead: i == 4}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &Handler{
+		accountSvc:    account.NewService(account.Options{Accounts: repos.Accounts}),
+		strm:          strm.NewService(strm.ServiceOptions{Repo: repos.StrmTasks}),
+		automation:    automation.New(automation.Options{Rules: repos.AutomationRules}),
+		notifications: notification.NewService(notification.Options{Repo: repos.Notifications}),
+	}
+	rec := httptest.NewRecorder()
+	h.dashboardOverview(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/admin/overview", nil))
+	var got dashboardOverviewDTO
+	decodeOpenData(t, rec, &got)
+	if strings.Contains(rec.Body.String(), "private-value") {
+		t.Fatal("概况不应返回存储凭据、扫描路径、原始错误、联动参数或执行消息")
+	}
+	if len(got.Accounts) != 1 || got.Accounts[0].Config != `{"download_mode":"proxy"}` ||
+		dashboardAccountConfig("webdav", `{"downloadMode":"redirect"}`) != `{"download_mode":"redirect"}` ||
+		dashboardAccountConfig("localfs", "{}") != "{}" {
+		t.Fatal("下载模式应优先使用用户配置，否则取驱动配置默认值")
+	}
+	if !got.Accounts[0].IsDefault {
+		t.Fatal("概况应保留默认账号标记")
+	}
+	if len(got.StrmTasks) != 3 || got.StrmTasks[0].Name != "电影库" || got.StrmTasks[0].LastScanStatus != "partial" ||
+		got.StrmTasks[0].Status != domain.StrmStatusActive || got.StrmTasks[0].IsScanning {
+		t.Fatalf("STRM 任务状态不符：%+v", got.StrmTasks)
+	}
+	if task := got.StrmTasks[1]; task.AccountID != id || task.ScanMode != domain.StrmScanModeIncrementalUpdate ||
+		task.GeneratedCount != 12 || task.UpdatedCount != 3 || task.RemovedCount != 1 ||
+		task.NextRunAt <= FormatAPITime(now) || got.StrmTasks[2].NextRunAt != "" {
+		t.Fatalf("STRM 扫描结果或自动计划不符：%+v", got.StrmTasks)
+	}
+	if got.AutomationCount != 5 || got.AutomationEnabled != 4 {
+		t.Fatalf("自动联动启用数应包含事件规则及未排期的启用规则，实际为 %d/%d", got.AutomationEnabled, got.AutomationCount)
+	}
+	if last := got.LastAutomation; last == nil || last.Name != "事件" || last.LastRunStatus != "success" {
+		t.Fatalf("最近执行不符：%+v", last)
+	}
+	if next := got.NextAutomation; next == nil || next.Name != "定时" || next.NextRunAt != FormatAPITime(now.Add(time.Hour)) {
+		t.Fatalf("下次联动不符：%+v", next)
+	}
+	last, next, enabled := dashboardAutomations([]automation.RuleView{{
+		Name: "事件", Status: "running", TriggerType: "webhook",
+	}}, now)
+	if next != nil || last == nil || last.Name != "事件" || enabled != 1 {
+		t.Fatal("仅有事件规则时应保留规则信息，不展示下次定时联动")
+	}
+	if got.UnreadCount != 4 || len(got.Notifications) != 3 || got.Notifications[0].ID != 4 || got.Notifications[2].ID != 2 {
+		t.Fatalf("应只显示最新三条未读通知并保留总数：%d，%+v", got.UnreadCount, got.Notifications)
+	}
 }
 
 func TestStreamNotificationUnreadPushesCount(t *testing.T) {

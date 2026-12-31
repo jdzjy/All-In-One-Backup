@@ -51,6 +51,7 @@ type Server struct {
 	configs  domain.ConfigRepository
 	wc       *webdavCache
 	auth     *authCache
+	attempts security.LoginAttempts
 	putLocks [64]sync.Mutex
 }
 
@@ -221,14 +222,14 @@ func (s *Server) propfindAccountID(ctx context.Context, webPath string) int64 {
 
 func (s *Server) tryServeCachedPropfind(w http.ResponseWriter, r *http.Request, webPath string) bool {
 	wc := s.wc
-	if wc == nil || !propfindRequestCacheable(r) {
+	if !wc.enabled() || !propfindRequestCacheable(r) {
 		return false
 	}
 	accountID := s.propfindAccountID(r.Context(), webPath)
 	if accountID == 0 {
 		return false
 	}
-	body, ok := wc.getPropfind(accountID, webPath, wc.propfindDepth(r.Header.Get("Depth")))
+	body, ok := wc.getPropfind(accountID, webPath, r.Header.Get("Depth"))
 	if !ok {
 		return false
 	}
@@ -244,14 +245,14 @@ func propfindRequestCacheable(r *http.Request) bool {
 
 func (s *Server) storePropfindCache(r *http.Request, webPath string, status int, body []byte) {
 	wc := s.wc
-	if wc == nil || !propfindRequestCacheable(r) || status != http.StatusMultiStatus || len(body) == 0 {
+	if !wc.enabled() || !propfindRequestCacheable(r) || status != http.StatusMultiStatus || len(body) == 0 {
 		return
 	}
 	accountID := s.propfindAccountID(r.Context(), webPath)
 	if accountID == 0 {
 		return
 	}
-	wc.setPropfind(r.Context(), accountID, webPath, wc.propfindDepth(r.Header.Get("Depth")), body)
+	wc.setPropfind(r.Context(), accountID, webPath, r.Header.Get("Depth"), body)
 }
 
 func (s *Server) useBufferedHandler(method string) bool {
@@ -304,15 +305,24 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return false
 	}
-	if !s.checkCredentials(r.Context(), user, pass) {
+	ip := security.PeerIP(r)
+	allowed := s.attempts.Allow(ip)
+	if (user == "admin" && pass == "admin") || !s.checkCredentials(r.Context(), user, pass, allowed) {
+		if !allowed {
+			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+			return false
+		}
 		w.Header().Set("WWW-Authenticate", `Basic realm="LitePan WebDAV"`)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return false
 	}
+	if allowed {
+		s.attempts.Clear(ip)
+	}
 	return true
 }
 
-func (s *Server) checkCredentials(ctx context.Context, username, password string) bool {
+func (s *Server) checkCredentials(ctx context.Context, username, password string, allowed bool) bool {
 	storedUser := "admin"
 	storedPass := ""
 	if s.configs != nil {
@@ -324,7 +334,8 @@ func (s *Server) checkCredentials(ctx context.Context, username, password string
 		}
 	}
 	if strings.HasPrefix(storedPass, "pbkdf2:") || strings.HasPrefix(storedPass, "scrypt:") {
-		return s.auth.verify(storedUser, storedPass, username, password, security.CheckPasswordHash)
+		// 限流时只放行已验证的凭据，避免中断正在播放的文件。
+		return s.auth.verify(storedUser, storedPass, username, password, func(hash, pass string) bool { return allowed && security.CheckPasswordHash(hash, pass) })
 	}
 	return false
 }

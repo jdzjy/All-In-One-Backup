@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -78,6 +79,32 @@ func newPropfindRequest(t *testing.T, drv *propfindDriver) func(string, string, 
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
 		return w
+	}
+}
+
+func TestResolveRetriesOnlyAfterUsingCachedParent(t *testing.T) {
+	ctx := t.Context()
+	set, err := settings.New(ctx, propfindConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cache.NewService(cache.Options{})
+	t.Cleanup(c.Close)
+	drv := &propfindDriver{}
+	files := file.NewService(driverexec.New(drv, nil), nil, nil, nil, nil, nil)
+	r := NewResolver(files, putTestAccounts{}, newWebDAVCache(c, set, files))
+	r.rememberFile(ctx, 1, []string{"已有.mkv"}, "0", domain.FileItem{ID: "existing", Name: "已有.mkv"})
+	if _, _, err := r.resolveUnderAccount(ctx, 1, []string{"缺失.nfo"}); !errors.Is(err, os.ErrNotExist) || drv.calls != 1 {
+		t.Errorf("未命中缓存时应只查一次目录，读取 %d 次，错误 %v", drv.calls, err)
+	}
+	if item, _, err := r.resolveUnderAccount(ctx, 1, []string{"已有.mkv"}); err != nil || item.ID != "existing" {
+		t.Errorf("查找缺失文件不应清空其他路径，得到 %v，错误 %v", item, err)
+	}
+
+	r.rememberFile(ctx, 1, []string{"item001"}, "0", domain.FileItem{ID: "old", Name: "item001", IsDir: true})
+	item, parent, err := r.resolveUnderAccount(ctx, 1, []string{"item001", "item001.mkv"})
+	if err != nil || parent != "item001" || item.Name != "item001.mkv" {
+		t.Fatalf("缓存目录失效后未从根目录重新解析，得到 %v，父目录 %q，错误 %v", item, parent, err)
 	}
 }
 
@@ -187,5 +214,17 @@ func TestNormalizePropfindErrorResponseKeepsRealNon405Status(t *testing.T) {
 
 	if w.statusCode != http.StatusBadRequest || string(w.body) != "Bad Request" {
 		t.Fatalf("非 405 响应不应被修改: status=%d body=%q", w.statusCode, w.body)
+	}
+}
+
+func TestDefaultAdminCannotReadWebDAV(t *testing.T) {
+	conf := propfindConfig{password: security.HashPassword("admin")}
+	srv := New(Deps{Configs: conf})
+	req := httptest.NewRequest("PROPFIND", "/dav/", nil)
+	req.SetBasicAuth("admin", "admin")
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("默认密码应拒绝访问，实际 %d", w.Code)
 	}
 }

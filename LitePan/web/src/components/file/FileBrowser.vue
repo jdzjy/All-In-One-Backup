@@ -32,6 +32,7 @@ import MobileFavoritesSheet from "./MobileFavoritesSheet.vue";
 import FileToolbar from "./FileToolbar.vue";
 import FileTable from "./FileTable.vue";
 import FilePreviewHost from "./FilePreviewHost.vue";
+import AppButton from "@/components/base/AppButton.vue";
 import BusySpinner from "@/components/base/BusySpinner.vue";
 import type { ActiveFilePreview, FilePreviewKind } from "./filePreview";
 import FolderPickerModal from "./FolderPickerModal.vue";
@@ -103,6 +104,7 @@ const favoriteNameMode = ref<"create" | "rename">("create");
 const favoriteRenameTargetId = ref("");
 const browserBootstrapping = ref(true);
 const browserContextReady = ref(false);
+const accountLoadError = ref("");
 const favoritesTransitionReady = ref(false);
 const mobileQuery = window.matchMedia("(max-width: 768px)");
 const isMobile = ref(mobileQuery.matches);
@@ -800,9 +802,7 @@ async function loadPublicSystemConfig() {
   }
 }
 
-async function restoreTaskPanelFromRoute() {
-  const rawPanel = typeof route.query.taskPanel === "string" ? route.query.taskPanel : "";
-  if (!rawPanel) return;
+async function restoreTaskPanelFromRoute(rawPanel: string) {
   const nextQuery = { ...route.query };
   delete nextQuery.taskPanel;
   if (!isAdmin.value) {
@@ -892,7 +892,10 @@ async function confirmFavoriteName() {
   favoriteRenameTargetId.value = "";
 }
 
+let nameAlignRequest = 0;
+
 function resetNameAlignState() {
+  nameAlignRequest++;
   clearNameAlignApplyProgress();
   nameAlignLoading.value = false;
   nameAlignApplying.value = false;
@@ -920,6 +923,7 @@ function applyNameAlignPreview(preview: FileNameAlignPreviewResult) {
 
 async function loadNameAlignPreview(sampleFileId = "") {
   if (!currentAccountId.value || !nameAlignTargetFile.value) return;
+  const request = ++nameAlignRequest;
   nameAlignLoading.value = true;
   nameAlignError.value = "";
   try {
@@ -929,12 +933,13 @@ async function loadNameAlignPreview(sampleFileId = "") {
       target_file_id: nameAlignTargetFile.value.id,
       sample_file_id: sampleFileId || undefined,
     });
-    applyNameAlignPreview(preview);
+    if (request === nameAlignRequest) applyNameAlignPreview(preview);
   } catch (error) {
+    if (request !== nameAlignRequest) return;
     nameAlignPreview.value = null;
     nameAlignError.value = getApiErrorMessage(error, "命名对齐预览失败");
   } finally {
-    nameAlignLoading.value = false;
+    if (request === nameAlignRequest) nameAlignLoading.value = false;
   }
 }
 
@@ -1040,7 +1045,10 @@ function resolvePreviewKind(file: FileItem, kind: ReturnType<typeof fileKind>): 
   return null;
 }
 
+let previewRequest = 0;
+
 async function onOpen(file: FileItem) {
+  const request = ++previewRequest;
   if (file.is_dir) {
     store.enterFolder(file);
     return;
@@ -1055,6 +1063,7 @@ async function onOpen(file: FileItem) {
     try {
       const head = await filesApi.previewHeadBytes(currentAccountId.value, file.id, file.name);
       const { isProbablyText } = await import("@/utils/textEncoding");
+      if (request !== previewRequest) return;
       if (isProbablyText(head)) {
         activePreview.value = { kind: "text", file };
         return;
@@ -1063,6 +1072,7 @@ async function onOpen(file: FileItem) {
       // 无法读取文件头时，仍按不支持预览处理并给出明确反馈。
     }
   }
+  if (request !== previewRequest) return;
   const result = await showConfirm({
     title: "暂不支持在线预览",
     message: `当前文件：${file.name}`,
@@ -1076,10 +1086,11 @@ async function onOpen(file: FileItem) {
     cancelText: "取消",
     danger: false,
   }).catch(() => null);
-  if (result?.action === "confirm") fileActions.downloadFile(file);
+  if (request === previewRequest && result?.action === "confirm") fileActions.downloadFile(file);
 }
 
 watch([currentAccountId, breadcrumb], () => {
+  previewRequest++;
   selectedIds.value = [];
   activePreview.value = null;
   if (nameAlignOpen.value) closeNameAlignModal();
@@ -1094,9 +1105,20 @@ watch([currentAccountId, isAdmin], ([, admin]) => {
   void loadShareCapability(admin ? currentAccountId.value : null);
 }, { immediate: true });
 
+async function loadBrowserAccounts(reconcile = false) {
+  accountLoadError.value = "";
+  try {
+    await store.loadAccounts({ reconcile });
+    return true;
+  } catch (e) {
+    accountLoadError.value = getApiErrorMessage(e, "账号列表加载失败");
+    return false;
+  }
+}
+
 watch(browseAccessMode, async (mode, prevMode) => {
   if (!browserContextReady.value || mode === "pending" || mode === prevMode) return;
-  await store.loadAccounts({ reconcile: true });
+  if (!(await loadBrowserAccounts(true))) return;
   await store.loadFavorites(undefined, { silent: true });
   selectedIds.value = [];
   activePreview.value = null;
@@ -1118,7 +1140,15 @@ onMounted(async () => {
   if (!auth.loaded) await auth.load();
   // 公共系统配置只影响账号切换 UI 与 STRM 提示，不在文件首屏关键路径上，后台并行拉取。
   void loadPublicSystemConfig();
-  await store.loadAccounts();
+  await initializeBrowser();
+});
+
+async function initializeBrowser() {
+  browserBootstrapping.value = true;
+  if (!(await loadBrowserAccounts())) {
+    browserBootstrapping.value = false;
+    return;
+  }
   if (accounts.value.length) {
     const shouldResetToHome = consumeResetBrowserLocationOnce();
     if (shouldResetToHome) {
@@ -1135,15 +1165,17 @@ onMounted(async () => {
   window.requestAnimationFrame(() => {
     favoritesTransitionReady.value = true;
   });
-  if (isAdmin.value) {
+  browserContextReady.value = true;
+  const panel = route.query.taskPanel;
+  if (typeof panel === "string" && panel) {
+    void restoreTaskPanelFromRoute(panel);
+  } else if (isAdmin.value) {
     void Promise.allSettled([
       uploadApi.fetchUploadTasks(),
       offline.fetchTasks(false, true),
     ]);
   }
-  browserContextReady.value = true;
-  void restoreTaskPanelFromRoute();
-});
+}
 
 onUnmounted(() => {
   mobileQuery.removeEventListener("change", updateMobileLayout);
@@ -1174,7 +1206,11 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
 </script>
 
 <template>
-  <div class="browser" :class="{ 'browser--floating-accounts': floatingAccountSwitchEnabled && !isMobile }">
+  <div v-if="accountLoadError" class="browser__empty" role="alert">
+    {{ accountLoadError }}
+    <AppButton size="sm" @click="initializeBrowser">重试</AppButton>
+  </div>
+  <div v-else class="browser" :class="{ 'browser--floating-accounts': floatingAccountSwitchEnabled && !isMobile }">
     <FloatingAccountSwitcher
       v-if="floatingAccountSwitchEnabled && !isMobile"
       :accounts="accounts"
@@ -1404,6 +1440,7 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
 
         <div class="browser__main">
           <FileTable
+            :account-id="currentAccountId"
             :is-mobile="isMobile"
             :key="browserRenderKey"
             :files="files"
@@ -1524,7 +1561,7 @@ homeFooterStatus.onOpenTaskPanel(openTaskPanel);
     />
 
     <CloudLocalUploadPanel
-      :open="uploadEntry.localUploadPanelOpen.value"
+      :mappings="uploadEntry.localUploadMappings.value"
       :account-id="currentAccountId"
       :target-path="currentParentId"
       :target-display-path="getCurrentDisplayPath()"

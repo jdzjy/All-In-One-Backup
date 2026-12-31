@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -44,13 +43,9 @@ func TestConcurrentStateWriters(t *testing.T) {
 	}
 }
 
-func setupTestState(t *testing.T) string {
+func setupTestState(t *testing.T) {
 	t.Helper()
-	// stateFilePath 取 dataDir 的上两级作为插件根，所以这里模拟真实版本目录。
-	dir := filepath.Join(t.TempDir(), "plugins", "vod-sources", "1.0")
-	t.Setenv("LITEPAN_PLUGIN_DATA_DIR", dir)
-	t.Setenv("LITEPAN_PLUGIN_ID", "vod-sources")
-	return dir
+	t.Setenv("LITEPAN_PLUGIN_DATA_DIR", t.TempDir())
 }
 
 type mockCMS struct {
@@ -484,5 +479,17 @@ func TestIPv4First(t *testing.T) {
 	got := ipv4First([]net.IPAddr{v6, v4a, v4b})
 	if len(got) != 3 || !got[0].IP.Equal(v4a.IP) || !got[1].IP.Equal(v4b.IP) || !got[2].IP.Equal(v6.IP) {
 		t.Fatalf("ipv4First = %v", got)
+	}
+}
+
+func TestCleanVirtualNameTruncation(t *testing.T) {
+	prefix := strings.Repeat("影", 79)
+	for _, sep := range []string{" ", "/", "."} {
+		if got := cleanVirtualName(prefix + sep + "作品"); got != prefix {
+			t.Fatalf("截断后保留了无效结尾 %q", got)
+		}
+	}
+	if got := cleanVirtualName("... / "); got != "未命名" {
+		t.Fatalf("空标题应保留占位名，得到 %q", got)
 	}
 }

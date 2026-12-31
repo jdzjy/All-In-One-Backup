@@ -12,10 +12,6 @@ import (
 )
 
 var moSettingFieldToKey = map[string]string{
-	"proxy_enabled":            settings.KeyMOProxyEnabled,
-	"proxy_url":                settings.KeyMOProxyURL,
-	"proxy_username":           settings.KeyMOProxyUsername,
-	"proxy_password":           settings.KeyMOProxyPassword,
 	"tmdb_api_key":             settings.KeyMOTmdbAPIKey,
 	"tmdb_language":            settings.KeyMOTmdbLanguage,
 	"tmdb_api_host":            settings.KeyMOTmdbAPIHost,
@@ -35,22 +31,29 @@ var validMediaTagKeys = map[string]struct{}{
 	"audio_codec": {}, "audio_channels": {},
 }
 
+func organizeSetting(svc *settings.Service, key string) any {
+	switch key {
+	case settings.KeyMOAlignMediaTags, settings.KeyMOOverwriteExisting:
+		return svc.Bool(key)
+	case settings.KeyMOAPIRequestIntervalMS, settings.KeyMOTmdbRequestIntervalMS, settings.KeyMOMaxWorksPerRun:
+		return svc.Int(key)
+	default:
+		return svc.String(key)
+	}
+}
+
 func SettingsDict(svc *settings.Service) map[string]any {
 	if svc == nil {
 		return map[string]any{}
 	}
 	out := make(map[string]any, len(moSettingFieldToKey))
 	for field, key := range moSettingFieldToKey {
-		switch field {
-		case "proxy_enabled", "align_media_tags", "overwrite_existing":
-			out[field] = svc.Bool(key)
-		case "api_request_interval_ms", "tmdb_request_interval_ms", "max_works_per_run":
-			out[field] = svc.Int(key)
-		default:
-			out[field] = svc.String(key)
+		if key == settings.KeyMOMediaTagOrder {
+			out[field] = mediaTagOrderJSON(svc.String(key))
+		} else {
+			out[field] = organizeSetting(svc, key)
 		}
 	}
-	out["media_tag_order"] = mediaTagOrderJSON(svc.String(settings.KeyMOMediaTagOrder))
 	return out
 }
 
@@ -76,7 +79,7 @@ func UpdateSettings(ctx context.Context, svc *settings.Service, updates map[stri
 		if err != nil {
 			return domain.Errorf(domain.CodeValidation, "%v", err)
 		}
-		if (field == "tmdb_api_key" || field == "proxy_password") && strings.TrimSpace(val) == "" {
+		if field == "tmdb_api_key" && strings.TrimSpace(val) == "" {
 			continue
 		}
 		normalized[key] = val
@@ -140,7 +143,7 @@ func parseMediaTagOrder(raw any) (json.RawMessage, error) {
 
 func anyToSettingString(field string, raw any) (string, error) {
 	switch field {
-	case "proxy_enabled", "align_media_tags", "overwrite_existing":
+	case "align_media_tags", "overwrite_existing":
 		b, ok := raw.(bool)
 		if !ok {
 			return "", fmt.Errorf("%s 需为布尔值", field)

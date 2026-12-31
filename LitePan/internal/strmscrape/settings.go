@@ -20,21 +20,16 @@ func (s *Service) GetSettings() Settings {
 	if s.settings == nil {
 		return out
 	}
-	enriched := mediaorganize.EnrichPlannerSettings(s.settings, nil)
+	enriched := mediaorganize.PlannerSettings(s.settings)
 	out.TmdbAPIKey = mediaorganize.PlannerTMDBAPIKey(enriched)
 	out.TmdbLanguage = mediaorganize.PlannerTMDBLanguage(enriched)
 	out.TmdbAPIHost = mediaorganize.PlannerTMDBAPIHost(enriched)
 	out.TmdbImageHost = mediaorganize.PlannerTMDBImageHost(enriched)
-	out.TmdbRequestIntervalMS = s.settings.Int(settings.KeyMOTmdbRequestIntervalMS)
+	out.TmdbRequestIntervalMS, _ = enriched[settings.KeyMOTmdbRequestIntervalMS].(int)
 	out.EpisodeInfo = s.settings.Bool(settings.KeyStrmScrapeEpisodeInfo)
 	out.Fanart = s.settings.Bool(settings.KeyStrmScrapeFanart)
 	out.Actors = s.settings.Bool(settings.KeyStrmScrapeActors)
 	out.ClearLogo = s.settings.Bool(settings.KeyStrmScrapeClearLogo)
-	proxy := mediaorganize.TmdbProxyFromSettings(enriched)
-	out.ProxyEnabled = proxy.Enabled
-	out.ProxyURL = proxy.URL
-	out.ProxyUsername = proxy.Username
-	out.ProxyPassword = proxy.Password
 	return out
 }
 
@@ -59,16 +54,6 @@ func (s *Service) UpdateSettings(ctx context.Context, in Settings) error {
 	payload[settings.KeyMOTmdbImageHost] = strings.TrimSpace(in.TmdbImageHost)
 	if in.TmdbRequestIntervalMS > 0 {
 		payload[settings.KeyMOTmdbRequestIntervalMS] = strconv.Itoa(in.TmdbRequestIntervalMS)
-	}
-	if in.ProxyEnabled {
-		payload[settings.KeyMOProxyEnabled] = "true"
-	} else {
-		payload[settings.KeyMOProxyEnabled] = "false"
-	}
-	payload[settings.KeyMOProxyURL] = strings.TrimSpace(in.ProxyURL)
-	payload[settings.KeyMOProxyUsername] = strings.TrimSpace(in.ProxyUsername)
-	if pwd := strings.TrimSpace(in.ProxyPassword); pwd != "" {
-		payload[settings.KeyMOProxyPassword] = pwd
 	}
 	return s.settings.Update(ctx, payload)
 }

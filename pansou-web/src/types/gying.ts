@@ -47,6 +47,8 @@ export interface GyingLoginResponse extends GyingBaseResponse {
     status?: string
     username?: string
     captcha_required?: boolean
+    captcha_id?: string
+    retry?: boolean
     captcha?: GyingCaptcha
   }
 }

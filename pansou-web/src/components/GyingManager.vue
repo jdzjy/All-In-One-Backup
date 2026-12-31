@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import * as gyingApi from '@/api/gying'
-import type { GyingStatus, GyingSearchResult, GyingCaptcha } from '@/types/gying'
+import type { GyingStatus, GyingSearchResult, GyingCaptcha, GyingLoginResponse } from '@/types/gying'
 import Button from '@/components/ui/Button.vue'
 import Card from '@/components/ui/Card.vue'
 import Input from '@/components/ui/Input.vue'
@@ -14,6 +14,7 @@ import {
 // 定义事件
 const emit = defineEmits<{
   (e: 'back-to-center'): void
+  (e: 'session-change'): void
 }>()
 
 // ============================================================
@@ -108,7 +109,9 @@ const username = ref('')
 const generatingHash = ref(false)
 
 const handleAddUser = async () => {
-  if (!username.value.trim()) {
+  if (generatingHash.value) return
+  const name = username.value.trim()
+  if (!name) {
     showAlertMessage('请输入用户名', 'error')
     return
   }
@@ -116,23 +119,23 @@ const handleAddUser = async () => {
   generatingHash.value = true
   
   try {
-    const hash = await gyingApi.getHashByUsername(username.value.trim())
+    const hash = await gyingApi.getHashByUsername(name)
     
     // 切换到管理界面
     selectedUser.value = {
-      username: username.value.trim(),
+      username: name,
       hash,
       last_login: new Date().toISOString()
     }
     
     currentHash.value = hash
+    loginUsername.value = name
     currentView.value = 'manage'
     
     // 加载状态和站点配置
     await loadManageContext()
-  } catch (error) {
-    console.error('获取hash失败:', error)
-    showAlertMessage('获取hash失败', 'error')
+  } catch {
+    showAlertMessage('无法获取观影账号信息', 'error')
   } finally {
     generatingHash.value = false
   }
@@ -145,11 +148,15 @@ const handleAddUser = async () => {
 const handleSelectUser = (user: SavedUser) => {
   selectedUser.value = user
   currentHash.value = user.hash
+  loginUsername.value = user.username
   currentView.value = 'manage'
   void loadManageContext()
 }
 
 const handleBackToList = () => {
+  cancelCaptcha()
+  relogging.value = false
+  isEditingBaseURL.value = false
   selectedUser.value = null
   currentHash.value = ''
   currentView.value = savedUsers.value.length > 0 ? 'list' : 'add'
@@ -195,26 +202,40 @@ const alertType = ref<'success' | 'error'>('success')
 const loginUsername = ref<string>('')
 const loginPassword = ref<string>('')
 const loggingIn = ref(false)
+const relogging = ref(false)
 
 // 图形验证码（按顺序点选字符）
 const captcha = ref<GyingCaptcha | null>(null)
 const captchaPoints = ref<{ x: number; y: number }[]>([])
-const captchaSubmitting = ref(false)
+const captchaId = ref<string>()
 const captchaError = ref('')
 
 const resetCaptcha = () => {
   captcha.value = null
   captchaPoints.value = []
   captchaError.value = ''
-  captchaSubmitting.value = false
+  captchaId.value = undefined
 }
+
+const cancelCaptcha = () => {
+  if (captchaId.value) {
+    void gyingApi.cancelCaptcha(currentHash.value, captchaId.value).catch(() => {})
+  }
+  resetCaptcha()
+}
+
+onBeforeUnmount(() => {
+  cancelCaptcha()
+  currentHash.value = ''
+  loginPassword.value = ''
+})
 
 // ============================================================
 // 计算属性
 // ============================================================
 
 const isLoggedIn = computed(() => {
-  return status.value.logged_in && status.value.status === 'active'
+  return status.value.hash === currentHash.value && status.value.logged_in && status.value.status === 'active'
 })
 
 const hasCurrentBaseURL = computed(() => {
@@ -243,10 +264,12 @@ onMounted(() => {
 // ============================================================
 
 const loadStatus = async () => {
-  if (!currentHash.value) return
-  
+  const hash = currentHash.value
+  if (!hash) return
+
   try {
-    const response = await gyingApi.getStatus(currentHash.value)
+    const response = await gyingApi.getStatus(hash)
+    if (hash !== currentHash.value) return
     
     if (response.success && response.data) {
       status.value = response.data
@@ -261,8 +284,8 @@ const loadStatus = async () => {
         )
       }
     }
-  } catch (error) {
-    console.error('获取状态失败:', error)
+  } catch {
+    if (hash === currentHash.value) showAlertMessage('无法获取观影登录状态', 'error')
   }
 }
 
@@ -275,8 +298,8 @@ const loadConfig = async (hash: string = currentHash.value) => {
     if (response.success && response.data) {
       syncStoredBaseURL(response.data.base_url || DEFAULT_GYING_BASE_URL)
     }
-  } catch (error) {
-    console.error('获取站点配置失败:', error)
+  } catch {
+    if (hash === currentHash.value) showAlertMessage('无法获取观影站点配置', 'error')
   }
 }
 
@@ -317,7 +340,6 @@ const handleSaveBaseURL = async () => {
       showAlertMessage(response.message || '保存站点地址失败', 'error')
     }
   } catch (error: any) {
-    console.error('保存站点配置失败:', error)
     const message = error.response?.data?.message || '保存站点地址失败'
     showAlertMessage(message, 'error')
   } finally {
@@ -338,167 +360,113 @@ const handleToggleBaseURLEdit = () => {
   isEditingBaseURL.value = true
 }
 
-const handleLogin = async () => {
-  if (!currentHash.value) return
-  if (!loginUsername.value.trim() || !loginPassword.value.trim()) {
-    showAlertMessage('请输入用户名和密码', 'error')
-    return
-  }
-  
+const runLoginStep = async (request: () => Promise<GyingLoginResponse>) => {
+  const hash = currentHash.value
+  if (!hash || loggingIn.value) return
   loggingIn.value = true
-  
+  captchaError.value = ''
   try {
-    const response = await gyingApi.login(
-      currentHash.value,
-      loginUsername.value.trim(),
-      loginPassword.value.trim()
-    )
-    
-    if (response.success && response.data?.captcha_required && response.data.captcha) {
-      captcha.value = response.data.captcha
-      captchaPoints.value = []
-      captchaError.value = ''
+    const { success, data, message } = await request()
+    if (hash !== currentHash.value) {
+      if (data?.captcha_id) void gyingApi.cancelCaptcha(hash, data.captcha_id).catch(() => {})
       return
     }
-
-    if (response.success) {
-      showAlertMessage('登录成功！', 'success')
-      // 登录成功后重新加载状态
-      await loadStatus()
-      // 清空密码
-      loginPassword.value = ''
-    } else {
-      showAlertMessage(response.message || '登录失败', 'error')
+    if (!success) {
+      cancelCaptcha()
+      showAlertMessage(message || '登录失败', 'error')
+      return
     }
-  } catch (error: any) {
-    console.error('登录失败:', error)
-    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-      await loadStatus()
-      if (isLoggedIn.value) {
-        showAlertMessage('登录成功！', 'success')
-        loginPassword.value = ''
-        loggingIn.value = false
+    if (data?.captcha_required) {
+      if (!data.captcha) {
+        cancelCaptcha()
+        showAlertMessage('获取验证码失败，请重新登录', 'error')
         return
       }
+      captcha.value = data.captcha
+      captchaId.value = data.captcha_id
+      captchaPoints.value = []
+      captchaError.value = data.retry ? message || '验证码未通过，请重试' : ''
+      return
     }
-    const message = error.response?.data?.message || '登录失败'
-    showAlertMessage(message, 'error')
+    resetCaptcha()
+    loginPassword.value = ''
+    relogging.value = false
+    searchResults.value = []
+    showAlertMessage('登录成功', 'success')
+    emit('session-change')
+    await loadStatus()
+  } catch (error: any) {
+    if (hash !== currentHash.value) return
+    const message = error.response?.data?.message || '网络请求失败，请重试'
+    if (captcha.value) {
+      captchaPoints.value = []
+      captchaError.value = message
+    } else {
+      showAlertMessage(message, 'error')
+    }
   } finally {
     loggingIn.value = false
   }
 }
 
-// ============================================================
-// 图形验证码交互
-// ============================================================
-
-const captchaScale = 1
-
-const handleCaptchaRefresh = async () => {
-  if (!currentHash.value || captchaSubmitting.value) return
-
-  try {
-    const response = await gyingApi.refreshCaptcha(currentHash.value)
-    if (response.success && response.data?.captcha) {
-      captcha.value = response.data.captcha
-      captchaPoints.value = []
-      captchaError.value = ''
-    } else {
-      showAlertMessage(response.message || '刷新验证码失败', 'error')
-    }
-  } catch (error) {
-    console.error('刷新验证码失败:', error)
-    showAlertMessage('刷新验证码失败', 'error')
+const handleLogin = () => {
+  if (captcha.value) return
+  if (!loginUsername.value.trim() || !loginPassword.value) {
+    showAlertMessage('请输入用户名和密码', 'error')
+    return
   }
+  return runLoginStep(() => gyingApi.login(currentHash.value, loginUsername.value.trim(), loginPassword.value))
 }
 
-const handleCaptchaCanvasClick = async (event: MouseEvent) => {
-  const target = event.currentTarget as HTMLElement
-  if (!captcha.value || captchaSubmitting.value) return
-  if (captchaPoints.value.length >= captcha.value.text_img.length) return
+const handleCaptchaRefresh = () => {
+  return runLoginStep(() => gyingApi.refreshCaptcha(currentHash.value, captchaId.value))
+}
 
-  const rect = target.getBoundingClientRect()
-  const scaleX = captcha.value.width / rect.width
-  const scaleY = captcha.value.height / rect.height
-  const x = Math.round((event.clientX - rect.left) * scaleX)
-  const y = Math.round((event.clientY - rect.top) * scaleY)
-
-  captchaPoints.value = [...captchaPoints.value, { x, y }]
+const handleCaptchaCanvasClick = (event: MouseEvent) => {
+  if (!captcha.value || loggingIn.value) return
+  const { width, height, text_img } = captcha.value
+  if (captchaPoints.value.length >= text_img.length) return
+  const rect = (event.currentTarget as HTMLImageElement).getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const x = Math.max(0, Math.min(width - 1, Math.round((event.clientX - rect.left) * width / rect.width)))
+  const y = Math.max(0, Math.min(height - 1, Math.round((event.clientY - rect.top) * height / rect.height)))
+  captchaPoints.value.push({ x, y })
   captchaError.value = ''
-
-  if (captchaPoints.value.length === captcha.value.text_img.length) {
-    await submitCaptchaPoints()
+  if (captchaPoints.value.length === text_img.length) {
+    const points = captchaPoints.value.map(p => [p.x, p.y].join(',')).join('-')
+    const info = [points, width, height].join(';')
+    void runLoginStep(() => gyingApi.submitCaptcha(currentHash.value, info, captchaId.value))
   }
 }
 
-const submitCaptchaPoints = async () => {
-  if (!currentHash.value || !captcha.value || captchaSubmitting.value) return
-
-  const info = [
-    captchaPoints.value.map(p => `${p.x},${p.y}`).join('-'),
-    Math.round(captcha.value.width * captchaScale),
-    Math.round(captcha.value.height * captchaScale)
-  ].join(';')
-
-  captchaSubmitting.value = true
-  captchaError.value = ''
-
-  try {
-    const response = await gyingApi.submitCaptcha(currentHash.value, info)
-
-    if (response.success && response.data?.captcha_required && response.data.captcha) {
-      // 点选错误或站点又要求验证码，换一张继续点
-      captcha.value = response.data.captcha
-      captchaPoints.value = []
-      captchaError.value = response.message || '验证码未通过，请重试'
-      captchaSubmitting.value = false
-      return
-    }
-
-    if (response.success) {
-      resetCaptcha()
-      showAlertMessage('登录成功！', 'success')
-      await loadStatus()
-      loginPassword.value = ''
-    } else {
-      captchaError.value = response.message || '验证码校验失败'
-      captchaSubmitting.value = false
-    }
-  } catch (error: any) {
-    console.error('验证码提交失败:', error)
-    captchaError.value = error.response?.data?.message || '验证码校验失败'
-    captchaSubmitting.value = false
-  }
-}
-
-// 重新登录：先清掉旧会话，再展示登录表单（登录时可能需要人工验证码）
-const handleRelogin = async () => {
-  if (!currentHash.value) return
-  try {
-    await gyingApi.logout(currentHash.value)
-  } catch (error) {
-    console.error('清除旧会话失败:', error)
-  }
-  resetCaptcha()
+const handleRelogin = () => {
+  relogging.value = true
+  loginUsername.value = status.value.username
   loginPassword.value = ''
-  await loadStatus()
+}
+
+const cancelRelogin = () => {
+  relogging.value = false
+  loginPassword.value = ''
 }
 
 const handleLogout = async () => {
-  if (!currentHash.value) return
-  if (!confirm('确定要退出登录吗？')) return
-  
+  const hash = currentHash.value
+  if (!hash || !confirm('确定要退出登录吗？')) return
   try {
-    const response = await gyingApi.logout(currentHash.value)
-    
-    if (response.success) {
-      showAlertMessage('已退出登录', 'success')
-      // 退出登录后重新加载状态
-      await loadStatus()
+    const response = await gyingApi.logout(hash)
+    if (hash !== currentHash.value) return
+    if (!response.success) {
+      showAlertMessage(response.message || '退出登录失败', 'error')
+      return
     }
-  } catch (error) {
-    console.error('退出登录失败:', error)
-    showAlertMessage('退出登录失败', 'error')
+    searchResults.value = []
+    status.value.logged_in = false
+    showAlertMessage('已退出登录', 'success')
+    emit('session-change')
+    await loadStatus()
+  } catch {
+    if (hash === currentHash.value) showAlertMessage('退出登录失败', 'error')
   }
 }
 
@@ -518,33 +486,29 @@ const handleDeleteAccount = () => {
 // ============================================================
 
 const handleTestSearch = async () => {
-  if (!currentHash.value) return
-  
-  if (!searchKeyword.value.trim()) {
+  const hash = currentHash.value
+  if (!hash || searching.value || !isLoggedIn.value) return
+  const keyword = searchKeyword.value.trim()
+  if (!keyword) {
     showAlertMessage('请输入搜索关键词', 'error')
     return
   }
-  
+
   searching.value = true
   searchResults.value = []
-  
   try {
-    const response = await gyingApi.testSearch(currentHash.value, searchKeyword.value.trim(), 20)
-    
-    if (response.success) {
-      searchResults.value = response.data.results || []
-      
-      if (searchResults.value.length === 0) {
-        showAlertMessage('未找到结果', 'error')
-      }
+    const response = await gyingApi.testSearch(hash, keyword, 20)
+    if (hash !== currentHash.value || !isLoggedIn.value) return
+    if (!response.success) {
+      showAlertMessage(response.message || '搜索失败', 'error')
+      await loadStatus()
+      if (hash === currentHash.value && !isLoggedIn.value) emit('session-change')
+      return
     }
+    searchResults.value = response.data.results || []
+    if (!searchResults.value.length) showAlertMessage('未找到结果', 'error')
   } catch (error: any) {
-    console.error('搜索失败:', error)
-    if (error.response?.data?.message) {
-      showAlertMessage(error.response.data.message, 'error')
-    } else {
-      showAlertMessage('搜索失败', 'error')
-    }
+    if (hash === currentHash.value) showAlertMessage(error.response?.data?.message || '搜索失败', 'error')
   } finally {
     searching.value = false
   }
@@ -628,13 +592,13 @@ const copyHashToClipboard = async () => {
   <div class="gying-manager">
     <!-- 图形验证码弹窗：由人工按顺序点选字符 -->
     <div v-if="captcha" class="captcha-mask">
-      <div class="captcha-dialog">
+      <div class="captcha-dialog" role="dialog" aria-modal="true" aria-label="观影登录验证码">
         <div class="captcha-dialog-head">
           <h3>请依次点击</h3>
           <button
             type="button"
             class="captcha-refresh-btn"
-            :disabled="captchaSubmitting"
+            :disabled="loggingIn"
             @click="handleCaptchaRefresh"
           >
             换一张
@@ -662,13 +626,13 @@ const copyHashToClipboard = async () => {
             v-for="(pt, idx) in captchaPoints"
             :key="idx"
             class="captcha-point"
-            :style="{ left: pt.x + 'px', top: pt.y + 'px' }"
+            :style="{ left: (pt.x / captcha.width) * 100 + '%', top: (pt.y / captcha.height) * 100 + '%' }"
           >{{ idx + 1 }}</span>
         </div>
         <p class="captcha-tip">
-          {{ captchaError || (captchaSubmitting ? '验证中...' : '按上方字符顺序点击图片中的对应位置') }}
+          {{ captchaError || (loggingIn ? '验证中...' : '按上方字符顺序点击图片中的对应位置') }}
         </p>
-        <button type="button" class="captcha-close" :disabled="captchaSubmitting" @click="resetCaptcha">
+        <button type="button" class="captcha-close" :disabled="loggingIn" @click="cancelCaptcha">
           取消
         </button>
       </div>
@@ -886,13 +850,13 @@ const copyHashToClipboard = async () => {
                 <label class="block text-sm font-medium mb-2">自定义域名</label>
                 <Input
                   v-model="baseURLInput"
-                  placeholder="例如: https://www.gying.net"
+                  placeholder="https://教父.com"
                   @keyup.enter="handleSaveBaseURL"
                 />
               </div>
 
               <div v-if="showBaseURLEditor" class="site-config-notice">
-                保存站点地址后，当前登录状态会被清空，需要重新登录。
+                当前支持 https://教父.com 及其 www 域名。
               </div>
 
               <Button
@@ -919,7 +883,7 @@ const copyHashToClipboard = async () => {
               </div>
               
               <!-- 已登录 -->
-              <div v-if="isLoggedIn" class="space-y-4">
+              <div v-if="isLoggedIn && !relogging" class="space-y-4">
                 <div class="space-y-2 text-sm">
                   <div class="flex justify-between items-center">
                     <span class="text-muted-foreground">状态</span>
@@ -974,10 +938,13 @@ const copyHashToClipboard = async () => {
                   </div>
                   <Button 
                     @click="handleLogin" 
-                    :disabled="loggingIn || !loginUsername.trim() || !loginPassword.trim()"
+                    :disabled="loggingIn || !loginUsername.trim() || !loginPassword"
                     class="w-full login-button"
                   >
                     {{ loggingIn ? '登录中...' : '登录' }}
+                  </Button>
+                  <Button v-if="relogging" variant="outline" class="w-full" :disabled="loggingIn" @click="cancelRelogin">
+                    取消重新登录
                   </Button>
                 </div>
               </div>
@@ -986,7 +953,7 @@ const copyHashToClipboard = async () => {
         </div>
         
         <!-- 右侧：API文档 + 测试搜索 -->
-        <div class="space-y-6 lg:col-span-2">
+        <div class="min-w-0 space-y-6 lg:col-span-2">
           <!-- API文档（默认折叠） -->
           <Card>
             <details class="api-docs-section p-2">
@@ -1060,8 +1027,8 @@ const copyHashToClipboard = async () => {
           </Card>
           
           <!-- 测试搜索 -->
-          <Card class="search-card">
-            <div class="p-6 flex flex-col h-full">
+          <Card>
+            <div class="search-panel flex flex-col py-6 sm:px-6">
               <h3 class="text-lg font-semibold mb-4 flex items-center gap-2">
                 <span>🔍</span>
                 <span>测试搜索</span>
@@ -1076,12 +1043,12 @@ const copyHashToClipboard = async () => {
                 </div>
               </div>
               
-              <div v-else class="space-y-4 flex-1 flex flex-col">
+              <div v-else class="flex min-h-0 flex-col space-y-4">
                 <div class="flex gap-3">
                   <Input 
                     v-model="searchKeyword" 
                     placeholder="输入关键词测试搜索"
-                    class="flex-1"
+                    class="min-w-0 flex-1"
                     @keyup.enter="handleTestSearch"
                   />
                   <Button 
@@ -1095,7 +1062,7 @@ const copyHashToClipboard = async () => {
                 </div>
                 
                 <!-- 搜索结果 -->
-                <div v-if="searchResults.length > 0" class="search-results-container flex-1">
+                <div v-if="searchResults.length > 0" class="search-results-container">
                   <div class="text-sm text-muted-foreground mb-3">
                     找到 <strong class="text-foreground">{{ searchResults.length }}</strong> 条结果
                   </div>
@@ -1210,6 +1177,8 @@ const copyHashToClipboard = async () => {
 
 .captcha-dialog {
   width: 414px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   max-width: calc(100vw - 32px);
   padding: 16px;
   border-radius: 12px;
@@ -1281,7 +1250,8 @@ const copyHashToClipboard = async () => {
 
 .captcha-imgbox {
   position: relative;
-  display: inline-block;
+  width: min(100%, 350px);
+  margin: 0 auto;
   line-height: 0;
   border-radius: 8px;
   overflow: hidden;
@@ -1291,7 +1261,7 @@ const copyHashToClipboard = async () => {
 
 .captcha-imgbox img {
   display: block;
-  max-width: 100%;
+  width: 100%;
   height: auto;
 }
 
@@ -1394,27 +1364,27 @@ const copyHashToClipboard = async () => {
 }
 
 /* 搜索卡片 */
-.search-card {
-  height: fit-content;
-  max-height: calc(100vh - 300px);
-  display: flex;
-  flex-direction: column;
+@media (min-width: 1025px) {
+  .search-panel {
+    max-height: max(22rem, 100dvh - 20rem);
+  }
 }
 
 .search-results-container {
   display: flex;
   flex-direction: column;
   min-height: 0;
-
-  min-width: 0;}
+  min-width: 0;
+}
 
 .search-results-list {
-  overflow-y: auto;
+  min-height: 0;
+  min-width: 0;
   max-height: 400px;
+  overflow-y: auto;
   padding-right: 8px;
   scrollbar-width: thin;
-
-  min-width: 0;}
+}
 
 .search-results-list::-webkit-scrollbar {
   width: 6px;
@@ -1442,9 +1412,9 @@ const copyHashToClipboard = async () => {
   border: 1px solid hsl(var(--border));
   transition: all 0.2s ease;
   margin-bottom: 12px;
-
   min-width: 0;
-  overflow-wrap: anywhere;}
+  overflow-wrap: anywhere;
+}
 
 .result-item:hover {
   background: hsl(var(--muted) / 0.5);
@@ -1460,8 +1430,8 @@ const copyHashToClipboard = async () => {
   background: hsl(var(--background));
   border-radius: 4px;
   margin-top: 4px;
-
-  min-width: 0;}
+  min-width: 0;
+}
 
 .link-type {
   display: inline-flex;
@@ -1479,11 +1449,11 @@ const copyHashToClipboard = async () => {
 
 .link-url {
   flex: 1;
+  min-width: 0;
   color: hsl(var(--muted-foreground));
   word-break: break-all;
-
-  min-width: 0;
-  overflow-wrap: anywhere;}
+  overflow-wrap: anywhere;
+}
 
 .link-password {
   color: hsl(var(--primary));
@@ -1590,11 +1560,6 @@ const copyHashToClipboard = async () => {
     grid-column: span 1;
   }
   
-  .search-card {
-    min-height: auto;
-    max-height: none;
-  }
-  
   .search-results-list {
     max-height: 500px;
   }
@@ -1619,6 +1584,21 @@ const copyHashToClipboard = async () => {
   
   .search-results-list {
     max-height: 400px;
+  }
+}
+
+@media (max-width: 480px) {
+  .link-item {
+    flex-wrap: wrap;
+  }
+
+  .link-url {
+    order: 1;
+    flex: 0 0 100%;
+  }
+
+  .link-password {
+    margin-left: auto;
   }
 }
 

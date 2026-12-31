@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import MediaBadge from '@/components/MediaBadge.vue';
+import MagnetActivityDialog from '@/components/MagnetActivityDialog.vue';
+import { activityLabel, hasActiveNodes, magnetKey, rankedMagnets } from '@/utils/magnetActivity';
+import type { MagnetMode } from '@/types';
+import { useMagnetActivity } from '@/utils/useMagnetActivity';
 import LoadingOrbit from '@/components/LoadingOrbit.vue';
 import { inspectVisibleLinks } from '@/api';
 import type {
   DetectionSettings,
   LinkCheckItem,
-  LinkHealthRecord,
   LinkHealthState,
   MergedResults,
   MergedResultItem,
 } from '@/types';
-import { getDiskTypeName } from '@/utils/diskTypes';
 import {
   buildHealthCacheKey,
   buildHealthRecord,
+  buildInspectionRecord,
   loadDetectionSettings,
-  loadLinkHealthCache,
-  persistLinkHealthCache,
-  pruneExpiredHealthCache,
-  saveCachedLinkHealth,
+  resolveLinkHealth,
+  supportedDetectionDiskTypes,
+  type LinkHealthCacheMap,
 } from '@/utils/linkDetection';
 
 const props = defineProps<{
@@ -26,10 +29,15 @@ const props = defineProps<{
   loading: boolean;
   hasSearched: boolean;
   isActivelySearching: boolean;
+  healthCache: LinkHealthCacheMap;
+  magnetMode?: MagnetMode;
+  username?: string;
+  resultGeneration?: number;
 }>();
+const emit = defineEmits<{ 'link-health': [records: LinkHealthCacheMap] }>();
 
 // 当前激活的标签
-const activeTab = ref('');
+const activeTab = defineModel<string>('activeDisk', { required: true });
 // 当前标签页的数据
 const currentTabData = ref<MergedResultItem[]>([]);
 // 虚拟列表显示的数据
@@ -39,6 +47,27 @@ const PAGE_SIZE = 20;
 // 当前加载的页码
 const currentPage = ref(1);
 const listContainerRef = ref<HTMLElement | null>(null);
+const detectionSettings = ref<DetectionSettings>(loadDetectionSettings());
+const showMagnets = computed(() => detectionSettings.value.enabled && activeTab.value === 'magnet' && !!props.magnetMode);
+const { activityOf, latest, detailsOf, isPending, selected, reports, now } = useMagnetActivity({
+  container: listContainerRef,
+  rows: visibleItems,
+  items: () => props.mergedResults.magnet,
+  mode: () => showMagnets.value ? props.magnetMode : undefined,
+  generation: () => props.resultGeneration,
+  username: () => props.username,
+});
+function magnetLabel(item: MergedResultItem) {
+  if (isPending(item)) return '检测中…';
+  const current = activityOf(item);
+  const previous = latest(item);
+  if (!current && hasActiveNodes(previous)) return '上次 ' + activityLabel(previous);
+  return activityLabel(current ?? previous);
+}
+watch([reports, now, showMagnets], () => {
+  if (activeTab.value === 'magnet') updateCurrentTabData();
+});
+
 // 当前查看详情的结果项
 const detailItem = ref<MergedResultItem | null>(null);
 // 复制状态
@@ -49,22 +78,8 @@ const passwordCopyTimer = ref<number | null>(null);
 const listPasswordFeedbackKey = ref('');
 const listPasswordFeedbackStatus = ref<'idle' | 'success' | 'error'>('idle');
 const listPasswordFeedbackTimer = ref<number | null>(null);
-const detectionSettings = ref<DetectionSettings>(loadDetectionSettings());
-const healthCache = ref<Record<string, LinkHealthRecord>>({});
 const pendingHealthMap = ref<Record<string, true>>({});
 const currentViewToken = ref('');
-
-const supportedDetectionDiskTypes = new Set([
-  'baidu',
-  'quark',
-  'aliyun',
-  'uc',
-  'tianyi',
-  '123',
-  'xunlei',
-  '115',
-  'mobile'
-]);
 
 let visibilityObserver: IntersectionObserver | null = null;
 let flushTimer: number | null = null;
@@ -96,22 +111,12 @@ const showInitialState = computed(() => {
   return !hasResults.value && !props.hasSearched;
 });
 
-const hydrateHealthCache = () => {
-  const nextCache = pruneExpiredHealthCache(loadLinkHealthCache());
-  healthCache.value = nextCache;
-  persistLinkHealthCache(nextCache);
-};
-
 const reloadDetectionSettings = () => {
   detectionSettings.value = loadDetectionSettings();
 };
 
-const getHealthStateKey = (diskType: string, url: string) => {
-  return buildHealthCacheKey(diskType, url);
-};
-
-const getLinkHealthRecord = (diskType: string, url: string) => {
-  const key = getHealthStateKey(diskType, url);
+const getLinkHealthRecord = (diskType: string, item: MergedResultItem) => {
+  const key = buildHealthCacheKey(diskType, item.url, item.password);
 
   if (pendingHealthMap.value[key]) {
     return buildHealthRecord('pending', {
@@ -120,16 +125,16 @@ const getLinkHealthRecord = (diskType: string, url: string) => {
     });
   }
 
-  return healthCache.value[key] || null;
+  return resolveLinkHealth(diskType, item, props.healthCache[key], Date.now());
 };
 
 const getIndicatorState = (item: MergedResultItem): LinkHealthState => {
   if (!activeTab.value) return 'idle';
-  return getLinkHealthRecord(activeTab.value, item.url)?.state || 'idle';
+  return getLinkHealthRecord(activeTab.value, item)?.state || 'idle';
 };
 
 const getIndicatorTitle = (item: MergedResultItem) => {
-  const record = getLinkHealthRecord(activeTab.value, item.url);
+  const record = getLinkHealthRecord(activeTab.value, item);
   if (!record) return '未检测';
 
   const labelMap: Record<LinkHealthState, string> = {
@@ -137,16 +142,18 @@ const getIndicatorTitle = (item: MergedResultItem) => {
     pending: '检测中',
     ok: '链接有效',
     bad: '链接失效',
-    locked: '需要提取码',
+    locked: '缺少提取码',
     unsupported: '暂不支持检测',
     uncertain: '检测结果不确定'
   };
 
-  return record.summary ? `${labelMap[record.state]}: ${record.summary}` : labelMap[record.state];
+  const label = labelMap[record.state];
+  if (record.state === 'locked' || !record.summary || record.summary === label) return label;
+  return `${label}：${record.summary}`;
 };
 
 const shouldShowIndicator = (item: MergedResultItem) => {
-  return getIndicatorState(item) !== 'idle';
+  return activeTab.value !== 'magnet' && getIndicatorState(item) !== 'idle';
 };
 
 const getIndicatorClass = (item: MergedResultItem) => {
@@ -164,7 +171,7 @@ const getIndicatorClass = (item: MergedResultItem) => {
 
 const getHealthPriority = (item: MergedResultItem) => {
   const state = activeTab.value
-    ? getLinkHealthRecord(activeTab.value, item.url)?.state || 'idle'
+    ? getLinkHealthRecord(activeTab.value, item)?.state || 'idle'
     : 'idle';
 
   switch (state) {
@@ -187,15 +194,10 @@ const getHealthPriority = (item: MergedResultItem) => {
   }
 };
 
-const getRankedTabData = () => {
-  if (!activeTab.value || !props.mergedResults[activeTab.value]) {
-    return [];
-  }
-
-  const source = props.mergedResults[activeTab.value] || [];
-  if (!detectionSettings.value.enabled || !supportedDetectionDiskTypes.has(activeTab.value)) {
-    return source;
-  }
+const getRankedTabData = (type: string) => {
+  const source = props.mergedResults[type] ?? [];
+  if (type === 'magnet' && showMagnets.value) return rankedMagnets(source, activityOf);
+  if (!detectionSettings.value.enabled || !supportedDetectionDiskTypes.has(type)) return source;
 
   return source
     .map((item, index) => ({
@@ -230,26 +232,16 @@ const resetInspectionQueue = () => {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
-  pendingHealthMap.value = {};
-  inFlightKeys.clear();
   currentViewToken.value = `${activeTab.value || 'empty'}-${Date.now()}`;
 };
 
 const scheduleFlush = () => {
-  if (flushTimer || !detectionSettings.value.enabled) return;
+  if (flushTimer || inFlightKeys.size > 0 || !detectionSettings.value.enabled) return;
 
   flushTimer = window.setTimeout(() => {
     flushTimer = null;
     void flushInspectionQueue();
   }, 220);
-};
-
-const saveHealthResult = (diskType: string, url: string, record: LinkHealthRecord) => {
-  saveCachedLinkHealth(diskType, url, record);
-  healthCache.value = {
-    ...healthCache.value,
-    [getHealthStateKey(diskType, url)]: record
-  };
 };
 
 const flushInspectionQueue = async () => {
@@ -269,16 +261,11 @@ const flushInspectionQueue = async () => {
   try {
     const response = await inspectVisibleLinks(items, currentViewToken.value);
 
-    response.results.forEach((result) => {
-      const record = buildHealthRecord(result.state, {
-        summary: result.summary,
-        normalized_url: result.normalized_url,
-        checked_at: result.checked_at,
-        expires_at: result.expires_at
-      });
-
-      saveHealthResult(result.disk_type, result.url, record);
+    const records: LinkHealthCacheMap = {};
+    batchEntries.forEach(([key, item], index) => {
+      records[key] = buildInspectionRecord(item, response.results[index], response.serverTime);
     });
+    emit('link-health', records);
   } catch (error) {
     const fallbackRecord = buildHealthRecord('uncertain', {
       summary: '检测服务暂不可用',
@@ -286,9 +273,7 @@ const flushInspectionQueue = async () => {
       expires_at: Date.now() + 5 * 60 * 1000
     });
 
-    items.forEach((item) => {
-      saveHealthResult(item.disk_type, item.url, fallbackRecord);
-    });
+    emit('link-health', Object.fromEntries(batchEntries.map(([key]) => [key, fallbackRecord])));
     console.error('链接检测失败:', error);
   } finally {
     clearPendingForKeys(batchEntries.map(([key]) => key));
@@ -300,17 +285,16 @@ const flushInspectionQueue = async () => {
 };
 
 const queueItemInspection = (item: MergedResultItem) => {
-  if (!detectionSettings.value.enabled || !activeTab.value) return;
-  if (!supportedDetectionDiskTypes.has(activeTab.value)) return;
+  const type = activeTab.value;
+  if (!detectionSettings.value.enabled || !supportedDetectionDiskTypes.has(type)) return;
 
-  const key = getHealthStateKey(activeTab.value, item.url);
+  const key = buildHealthCacheKey(type, item.url, item.password);
   if (queuedItems.has(key) || inFlightKeys.has(key)) return;
 
-  const cached = healthCache.value[key];
-  if (cached && cached.expires_at > Date.now()) return;
+  if (getLinkHealthRecord(type, item)) return;
 
   queuedItems.set(key, {
-    disk_type: activeTab.value,
+    disk_type: type,
     url: item.url,
     password: item.password
   });
@@ -323,7 +307,7 @@ const rebuildVisibilityObserver = () => {
     visibilityObserver = null;
   }
 
-  if (!detectionSettings.value.enabled || !listContainerRef.value || !activeTab.value) {
+  if (!detectionSettings.value.enabled || !listContainerRef.value || !supportedDetectionDiskTypes.has(activeTab.value)) {
     return;
   }
 
@@ -356,23 +340,18 @@ const rebuildVisibilityObserver = () => {
 watch(
   () => props.mergedResults,
   (newVal) => {
-    if (newVal && Object.keys(newVal).length > 0) {
-      nextTick(() => {
-        // 如果当前没有选中标签，或者当前选中的标签在新数据中不存在，则选择第一个标签
-        const availableTypes = Object.keys(newVal);
-        if (!activeTab.value || !availableTypes.includes(activeTab.value)) {
-          activeTab.value = availableTypes[0] || '';
-        }
-        updateCurrentTabData();
-        resetInspectionQueue();
-      });
-    } else {
-      // 当没有结果时，清空当前数据
+    const types = Object.keys(newVal);
+    if (!types.length) {
       activeTab.value = '';
       currentTabData.value = [];
       visibleItems.value = [];
       resetInspectionQueue();
+      return;
     }
+    if (!types.includes(activeTab.value)) {
+      activeTab.value = types[0];
+    }
+    nextTick(() => updateCurrentTabData());
   },
   { immediate: true, deep: true }
 );
@@ -382,6 +361,7 @@ watch(
   () => activeTab.value,
   () => {
     currentPage.value = 1;
+    if (listContainerRef.value) listContainerRef.value.scrollTop = 0;
     updateCurrentTabData();
     resetInspectionQueue();
   }
@@ -405,10 +385,7 @@ watch(
     activeTab.value,
     detectionSettings.value.enabled,
     Object.keys(pendingHealthMap.value).sort().join('|'),
-    Object.entries(healthCache.value)
-      .map(([key, record]) => `${key}:${record.state}:${record.checked_at}`)
-      .sort()
-      .join('|')
+    props.healthCache,
   ],
   () => {
     if (!activeTab.value) return;
@@ -431,13 +408,7 @@ watch(
 
 // 更新当前标签页数据
 const updateCurrentTabData = () => {
-  if (!activeTab.value || !props.mergedResults[activeTab.value]) {
-    currentTabData.value = [];
-    visibleItems.value = [];
-    return;
-  }
-  
-  currentTabData.value = getRankedTabData();
+  currentTabData.value = getRankedTabData(activeTab.value);
   loadMoreItems();
 };
 
@@ -637,17 +608,11 @@ const formatDateTime = (dateTimeStr?: string) => {
   }
 };
 
-// 获取网盘类型中文名称
-const getDiskName = (type: string) => {
-  return getDiskTypeName(type);
-};
-
 watch(detailItem, (newVal) => {
   document.body.style.overflow = newVal ? 'hidden' : '';
 });
 
 onMounted(() => {
-  hydrateHealthCache();
   reloadDetectionSettings();
   window.addEventListener('keydown', handleKeydown);
   window.addEventListener('storage', reloadDetectionSettings);
@@ -703,19 +668,12 @@ onUnmounted(() => {
     
     <!-- 搜索结果 -->
     <div v-else-if="hasResults" class="results-container">
-      <!-- 标签页 -->
-      <div class="tabs">
-        <button 
-          v-for="type in diskTypes" 
-          :key="type"
-          class="tab-button"
-          :class="{ active: activeTab === type }"
-          @click="activeTab = type"
-        >
-          {{ getDiskName(type) }} ({{ mergedResults[type]?.length || 0 }})
-        </button>
-      </div>
-      
+      <MagnetActivityDialog
+        v-if="showMagnets && selected"
+        :item="selected" :activity="detailsOf(selected)" :expired="!!latest(selected)?.expires_at && !activityOf(selected)" :pending="isPending(selected)"
+        @close="selected = undefined"
+      />
+
       <!-- 内容区域 -->
       <div class="tab-content">
         <div v-if="!currentTabData.length" class="empty-tab">
@@ -725,7 +683,7 @@ onUnmounted(() => {
         <div ref="listContainerRef" v-else class="result-list" @scroll="handleScroll">
           <div 
             v-for="(item, index) in visibleItems" 
-            :key="index" 
+            :key="activeTab === 'magnet' ? magnetKey(item) : index"
             class="result-item"
             :data-visible-index="index"
           >
@@ -761,9 +719,19 @@ onUnmounted(() => {
               <span v-if="item.datetime" class="result-date">{{ formatDateTime(item.datetime) }}</span>
             </div>
             
+            <ul v-if="item.tags?.length" class="result-media-tags" aria-label="发布规格">
+              <MediaBadge v-for="tag in item.tags" :key="tag" :tag="tag" />
+            </ul>
+
             <!-- 第二行：链接和提取码 -->
             <div class="result-row">
               <div class="result-link" @click="openLink(item.url)">{{ item.url }}</div>
+              <button
+                v-if="showMagnets" type="button" class="magnet-badge"
+                :class="{ seeded: activityOf(item)?.status === 'seeded', pending: isPending(item) }"
+                :aria-label="magnetLabel(item) + '，查看活跃度详情，' + item.note"
+                aria-haspopup="dialog" @click="selected = item"
+              >{{ magnetLabel(item) }}</button>
               <button
                 v-if="item.password"
                 type="button"
@@ -877,6 +845,16 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.result-media-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 5px 0;
+  list-style: none;
+  padding: 0;
+  color: var(--text-secondary, inherit);
+  font-size: 0.75rem;
+}
 .results-wrapper {
   width: 100%;
 }
@@ -949,45 +927,6 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-.tabs {
-  display: flex;
-  overflow-x: auto;
-  border-bottom: 1px solid #e5e7eb;
-  background-color: #f9fafb;
-  padding: 0 1rem;
-}
-
-.tab-button {
-  padding: 0.75rem 1rem;
-  white-space: nowrap;
-  font-size: 0.875rem;
-  color: #4b5563;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  position: relative;
-  transition: all 0.2s ease;
-}
-
-.tab-button:hover {
-  color: #3b82f6;
-}
-
-.tab-button.active {
-  color: #3b82f6;
-  font-weight: 500;
-}
-
-.tab-button.active::after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  left: 0;
-  width: 100%;
-  height: 2px;
-  background-color: #3b82f6;
-}
-
 .tab-content {
   min-height: 300px;
 }
@@ -999,9 +938,9 @@ onUnmounted(() => {
 }
 
 .result-list {
-  max-height: 600px;
+  max-height: max(360px, calc(100dvh - 260px));
   overflow-y: auto;
-  padding: 1rem;
+  padding: 0.375rem 0.875rem;
 }
 
 .result-item {
@@ -1167,7 +1106,29 @@ onUnmounted(() => {
   color: #6b7280;
 }
 
+.magnet-badge {
+  flex-shrink: 0;
+  margin-left: .5rem;
+  padding: .25rem .625rem;
+  border-radius: .5rem;
+  color: #475569;
+  background: #f1f5f9;
+  font-size: .75rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  min-height: 1.75rem;
+  font-weight: 500;
+}
+.magnet-badge.seeded { color: #046344; background: #e6f8f0; }
+.magnet-badge.pending { color: #1d4ed8; background: #eff6ff; }
+.magnet-badge:hover { text-decoration: underline; }
+.magnet-badge:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+@media (pointer: coarse) {
+  .magnet-badge { min-height: 2.25rem; }
+}
+
 .result-link {
+  min-width: 0;
   font-size: 0.875rem;
   color: #3b82f6;
   overflow: hidden;
@@ -1495,15 +1456,13 @@ onUnmounted(() => {
   }
 
   .results-container {
+    border: 1px solid #e1e4e9;
+    border-radius: 8px;
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
     min-height: 0;
     overflow: hidden;
-  }
-
-  .tabs {
-    flex: 0 0 auto;
   }
 
   .tab-content {
@@ -1527,11 +1486,6 @@ onUnmounted(() => {
     padding: 0.75rem 0.5rem;
   }
   
-  .tab-button {
-    padding: 0.5rem 0.75rem;
-    font-size: 0.75rem;
-  }
-
   .detail-dialog {
     width: 100%;
     max-height: 85vh;

@@ -37,9 +37,9 @@ func wireMediaOrganize(
 		Classification: classifier,
 		Planner: plannerAdapter{
 			files:          files,
-			settings:       st.settings,
 			recognition:    ai,
 			classification: classifier,
+			settings:       st.settings,
 		},
 		Executor: executorAdapter{files: files},
 	})
@@ -47,9 +47,9 @@ func wireMediaOrganize(
 
 type plannerAdapter struct {
 	files          *file.Service
-	settings       *settings.Service
 	recognition    *aiorganize.Service
 	classification *classifyorganize.Service
+	settings       *settings.Service
 }
 
 func (a plannerAdapter) Build(
@@ -57,19 +57,18 @@ func (a plannerAdapter) Build(
 	taskID string,
 	task *domain.MediaOrganizeTask,
 	cfg map[string]any,
-	settings map[string]any,
+	plannerSettings map[string]any,
 	hooks mediaorganize.PlannerHooks,
 ) (*mediaorganize.Plan, error) {
 	accountID := mediaorganize.CfgAccountID(cfg)
 	if accountID == 0 && task != nil {
 		accountID = task.AccountID
 	}
-	plannerSettings := mediaorganize.EnrichPlannerSettings(a.settings, settings)
 	apiKey := mediaorganize.PlannerTMDBAPIKey(plannerSettings)
 	tmdbClient := tmdb.NewClient(tmdb.Options{
 		APIKey:        apiKey,
 		Language:      mediaorganize.PlannerTMDBLanguage(plannerSettings),
-		ProxyURL:      tmdb.BuildProxyURL(mediaorganize.TmdbProxyFromSettings(plannerSettings)),
+		ProxyFunc:     mediaorganize.TMDBProxyFunc(a.settings),
 		APIBaseHost:   mediaorganize.PlannerTMDBAPIHost(plannerSettings),
 		ImageBaseHost: mediaorganize.PlannerTMDBImageHost(plannerSettings),
 	})
@@ -137,14 +136,14 @@ func (a executorAdapter) Apply(
 	plan *mediaorganize.Plan,
 	_ string,
 	accountID int64,
-	_ map[string]any,
+	cfg map[string]any,
 	settings map[string]any,
 	hooks mediaorganize.ExecutorHooks,
 ) error {
 	if plan == nil {
 		return nil
 	}
-	overwrite := boolAny(settings["overwrite_existing"], false)
+	overwrite := boolAny(cfg["overwrite_existing"], false) || boolAny(settings["overwrite_existing"], false)
 	logFn := func(string) {}
 	if hooks.Log != nil {
 		logFn = hooks.Log

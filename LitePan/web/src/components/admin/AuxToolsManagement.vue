@@ -4,21 +4,20 @@ import { useRoute } from "vue-router";
 import AppTabBar from "@/components/base/AppTabBar.vue";
 import AdminSettingsDrawer from "@/components/admin/AdminSettingsDrawer.vue";
 import SvgIcon from "@/components/icons/SvgIcon.vue";
+import { useAdminPageLoader } from "@/composables/useAdminLoadingBar";
 import { useSectionTabRoute } from "@/composables/useSectionTabRoute";
 import { getAdminPageTabs } from "@/config/adminMenu";
 import { useSettingsPageDirty } from "@/composables/useSettingsPageDirty";
 import { readPanelSaving, type SettingsPanelExpose } from "@/composables/useSettingsForm";
 
-const StrmScrapePanel = defineAsyncComponent(() => import("@/components/admin/StrmScrapePanel.vue"));
 const StrmScrapeSettings = defineAsyncComponent(() => import("@/components/admin/StrmScrapeSettings.vue"));
-const CloudToolsPanel = defineAsyncComponent(() => import("@/components/admin/CloudToolsPanel.vue"));
-const BackupRestorePanel = defineAsyncComponent(() => import("@/components/admin/BackupRestorePanel.vue"));
 
+const props = defineProps<{ showStrmScrape: boolean }>();
 const SCRAPE_TAB = "scrape";
 const PROXY_TAB = "proxy";
 const ENHANCED_TAB = "enhanced";
 const BACKUP_TAB = "backup";
-const tabs = getAdminPageTabs("tools");
+const tabs = computed(() => getAdminPageTabs("tools").filter((tab) => props.showStrmScrape || tab.key !== SCRAPE_TAB));
 
 const settingsDrawerOpen = ref(false);
 const enhancedSearchOpen = ref(false);
@@ -43,7 +42,7 @@ const { confirmDiscardChanges } = useSettingsPageDirty(settingsPageDirty, revert
 
 const route = useRoute();
 const initialTab = String(route.query.tab ?? "") === PROXY_TAB ? ENHANCED_TAB : SCRAPE_TAB;
-const { activeTab, setActiveTab } = useSectionTabRoute(
+const { activeTab: requestedTab, setActiveTab } = useSectionTabRoute(
   initialTab,
   [SCRAPE_TAB, ENHANCED_TAB, BACKUP_TAB],
   {
@@ -56,6 +55,14 @@ const { activeTab, setActiveTab } = useSectionTabRoute(
     },
   },
 );
+
+const activeTab = computed(() =>
+  !props.showStrmScrape && requestedTab.value === SCRAPE_TAB ? ENHANCED_TAB : requestedTab.value,
+);
+const toolPanel = useAdminPageLoader("tools", activeTab);
+const StrmScrapePanel = toolPanel(() => import("@/components/admin/StrmScrapePanel.vue"));
+const CloudToolsPanel = toolPanel(() => import("@/components/admin/CloudToolsPanel.vue"));
+const BackupRestorePanel = toolPanel(() => import("@/components/admin/BackupRestorePanel.vue"));
 
 // 重面板首次访问时才挂载，之后只隐藏不销毁，保留已加载状态。
 // 但增强工具的搜索筛选不能跟着留下来：离开这个标签页就清掉，回来看到的是全部卡片。
@@ -198,9 +205,9 @@ async function handleDrawerSave() {
     </AppTabBar>
 
     <StrmScrapePanel
-      v-if="tabsVisited[SCRAPE_TAB]"
+      v-if="showStrmScrape && tabsVisited[SCRAPE_TAB]"
       v-show="isScrapeTab"
-      :active="isScrapeTab"
+      :active="isScrapeTab && route.query.page === 'tools'"
       @open-settings="openScrapeSettings"
     />
     <CloudToolsPanel

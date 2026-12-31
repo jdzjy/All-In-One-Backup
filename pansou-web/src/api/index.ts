@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { SearchResponse, LinkCheckItem, LinkCheckResponse } from '@/types';
+import type { MagnetRequest, MagnetStatus, MagnetMode, SearchResponse, LinkCheckItem, LinkCheckResponse } from '@/types';
 
 const api = axios.create({
   baseURL: '/api',
@@ -38,6 +38,7 @@ api.interceptors.response.use(
 
 // 搜索参数接口
 export interface SearchParams {
+  tags?: boolean;
   kw: string;
   refresh?: boolean;
   res?: 'all' | 'results' | 'merge';
@@ -45,6 +46,7 @@ export interface SearchParams {
   plugins?: string;
   channels?: string;
   cloud_types?: string;
+  validity?: 'all' | 'valid_or_unknown' | 'valid';
   ext?: string;
 }
 
@@ -61,8 +63,11 @@ export interface HealthStatus {
   plugins_enabled: boolean;
   plugin_count: number;
   plugins: string[];
+  management_plugins?: string[];
   channels: string[];
   auth_enabled?: boolean;
+  magnet_activity_version?: number;
+  magnet_activity_mode?: MagnetMode;
 }
 
 // 登录请求参数
@@ -161,15 +166,26 @@ export const logout = async (): Promise<void> => {
   }
 };
 
+// Keep magnet observations in memory, separate from persistent share checks.
+export const magnetStatus = async (items: MagnetRequest[], signal: AbortSignal) => {
+  const { data } = await api.post<{ results: MagnetStatus[] }>('/check/status', { items }, { signal });
+  return data.results;
+};
+
+export const inspectMagnets = async (items: MagnetRequest[], signal: AbortSignal) => {
+  const { data } = await api.post<LinkCheckResponse>('/check/links', { items }, { signal });
+  return data.results;
+};
+
 export const inspectVisibleLinks = async (
   items: LinkCheckItem[],
   view_token?: string
-): Promise<LinkCheckResponse> => {
+) => {
   const response = await api.post<LinkCheckResponse>('/check/links', {
     items,
     view_token
   });
-  return response.data;
+  return { results: response.data.results, serverTime: Date.parse(response.headers.date) };
 };
 
 // 检查认证状态

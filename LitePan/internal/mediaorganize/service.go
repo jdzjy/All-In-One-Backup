@@ -82,14 +82,6 @@ func NewService(opts ServiceOptions) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	p := opts.Planner
-	if p == nil {
-		p = StubPlanner{}
-	}
-	e := opts.Executor
-	if e == nil {
-		e = StubExecutor{}
-	}
 	return &Service{
 		repo:            opts.Repo,
 		files:           opts.Files,
@@ -97,8 +89,8 @@ func NewService(opts ServiceOptions) *Service {
 		dataDir:         opts.DataDir,
 		log:             log,
 		bus:             opts.Bus,
-		planner:         p,
-		executor:        e,
+		planner:         opts.Planner,
+		executor:        opts.Executor,
 		classification:  opts.Classification,
 		quickTasks:      make(map[string]*quickTask),
 		taskLogs:        make(map[string][]LogEntry),
@@ -116,14 +108,35 @@ func (s *Service) ListTasks(ctx context.Context) ([]*domain.MediaOrganizeTask, e
 	if s.repo == nil {
 		return nil, domain.Errorf(domain.CodeInternal, "媒体整理仓储未就绪")
 	}
-	return s.repo.List(ctx)
+	tasks, err := s.repo.List(ctx)
+	for _, task := range tasks {
+		s.applyRunStatus(task)
+	}
+	return tasks, err
+}
+
+// 活跃状态只在本次运行期间有效，不能沿用上次进程退出时的快照。
+func (s *Service) applyRunStatus(task *domain.MediaOrganizeTask) {
+	if task == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, running := s.running[task.ID]
+	if _, stop := s.stopRequests[task.ID]; running && stop {
+		task.Status = domain.MediaOrganizeStatusStopping
+	} else if !running && IsActiveStatus(task.Status) {
+		task.Status = domain.MediaOrganizeStatusIdle
+	}
 }
 
 func (s *Service) GetTask(ctx context.Context, id string) (*domain.MediaOrganizeTask, error) {
 	if isQuickTaskID(id) {
 		return s.getQuickTask(id)
 	}
-	return s.GetSavedTask(ctx, id)
+	task, err := s.GetSavedTask(ctx, id)
+	s.applyRunStatus(task)
+	return task, err
 }
 
 func (s *Service) GetSavedTask(ctx context.Context, id string) (*domain.MediaOrganizeTask, error) {
@@ -159,6 +172,11 @@ func (s *Service) UpdateTask(ctx context.Context, task *domain.MediaOrganizeTask
 	if _, err := s.validateTaskForSave(task); err != nil {
 		return err
 	}
+	release, err := s.claimPlanEdit(task.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := s.repo.Update(ctx, task); err != nil {
 		return err
 	}
@@ -277,9 +295,6 @@ func (s *Service) PlanTask(ctx context.Context, taskID string) (map[string]any, 
 	s.resetProgress(taskID)
 	s.appendLog(taskID, "[MediaOrganize] 生成计划开始")
 
-	settingsDict := SettingsDict(s.settings)
-	ctx = s.withAPIDelay(ctx)
-
 	task.Status = domain.MediaOrganizeStatusPlanning
 	_ = s.updateRunTask(ctx, task)
 
@@ -289,7 +304,7 @@ func (s *Service) PlanTask(ctx context.Context, taskID string) (map[string]any, 
 		_ = s.updateRunTask(context.Background(), task)
 	}()
 
-	plan, err = s.buildPlan(ctx, taskID, task, settingsDict)
+	plan, err = s.buildPlan(ctx, taskID, task)
 	if err != nil {
 		return nil, err
 	}
@@ -331,17 +346,10 @@ func (s *Service) ApplyTask(ctx context.Context, taskID string) (map[string]any,
 
 	s.discardStop(taskID)
 	s.appendLog(taskID, "[MediaOrganize] 开始执行计划")
-	s.launchRunner(taskID, !isQuickTaskID(taskID), func(runCtx context.Context) map[string]any {
+	s.launchRunner(taskID, task.TaskName, !isQuickTaskID(taskID), func(runCtx context.Context) map[string]any {
 		return s.applyPlanRunner(runCtx, taskID, plan, task, cfg, accountID)
 	})
 	return map[string]any{"task_id": taskID, "submitted": true}, nil
-}
-
-// withAPIDelay 按全局 API 间隔设置给上下文叠加请求延迟。
-func (s *Service) withAPIDelay(ctx context.Context) context.Context {
-	settingsDict := SettingsDict(s.settings)
-	delayMS := intFromAny(settingsDict["api_request_interval_ms"], 300)
-	return driver.WithExtraAPIDelay(ctx, delayMS)
 }
 
 func (s *Service) RunTask(ctx context.Context, taskID string) (map[string]any, error) {
@@ -371,13 +379,10 @@ func (s *Service) runTask(ctx context.Context, taskID string, notifyOnComplete b
 	s.clearLogs(taskID)
 	s.appendLog(taskID, "[MediaOrganize] 任务已提交，开始生成计划")
 	s.log.Info("整理任务开始执行", "task_id", taskID, "task_name", task.TaskName, "account_id", accountID)
-	s.launchRunner(taskID, notifyOnComplete, func(runCtx context.Context) map[string]any {
-		settingsDict := SettingsDict(s.settings)
-		runCtx = s.withAPIDelay(runCtx)
-
+	s.launchRunner(taskID, task.TaskName, notifyOnComplete, func(runCtx context.Context) map[string]any {
 		task.Status = domain.MediaOrganizeStatusPlanning
 		_ = s.repo.Update(runCtx, task)
-		plan, buildErr := s.buildPlan(runCtx, taskID, task, settingsDict)
+		plan, buildErr := s.buildPlan(runCtx, taskID, task)
 		if buildErr != nil {
 			aborted := errors.Is(buildErr, ErrTaskAborted)
 			if aborted {
@@ -459,6 +464,9 @@ func (s *Service) prepareRun(ctx context.Context, taskID string) (*domain.MediaO
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	if s.executor == nil {
+		return nil, nil, 0, domain.Errorf(domain.CodeInternal, "媒体整理执行器未配置")
+	}
 	return task, cfg, accountID, nil
 }
 
@@ -466,8 +474,15 @@ func (s *Service) GetPlan(taskID string) (*Plan, error) {
 	return s.loadPlan(taskID)
 }
 
+func (s *Service) claimPlanEdit(id string) (func(), error) {
+	if !s.beginRun(id, 0) {
+		return nil, domain.Errorf(domain.CodeValidation, "整理正在进行或已过期")
+	}
+	return func() { s.finishRun(id) }, nil
+}
+
 func (s *Service) DeletePlan(taskID string) error {
-	release, err := s.claimQuickPlanEdit(taskID)
+	release, err := s.claimPlanEdit(taskID)
 	if err != nil {
 		return err
 	}
@@ -476,7 +491,7 @@ func (s *Service) DeletePlan(taskID string) error {
 }
 
 func (s *Service) UpdatePlanAction(taskID, actionID, targetName string) (map[string]any, error) {
-	release, err := s.claimQuickPlanEdit(taskID)
+	release, err := s.claimPlanEdit(taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +542,7 @@ func (s *Service) UpdatePlanAction(taskID, actionID, targetName string) (map[str
 }
 
 func (s *Service) DeletePlanAction(taskID, actionID string) (map[string]any, error) {
-	release, err := s.claimQuickPlanEdit(taskID)
+	release, err := s.claimPlanEdit(taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -569,7 +584,7 @@ func (s *Service) DeletePlanAction(taskID, actionID string) (map[string]any, err
 }
 
 func (s *Service) DeletePlanActions(taskID string, actionIDs []string) (map[string]any, error) {
-	release, err := s.claimQuickPlanEdit(taskID)
+	release, err := s.claimPlanEdit(taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -704,7 +719,7 @@ func (s *Service) ValidateTMDB(ctx context.Context, overrides map[string]any) (m
 	client := tmdb.NewClient(tmdb.Options{
 		APIKey:        apiKey,
 		Language:      language,
-		ProxyURL:      buildProxyURL(merged),
+		ProxyFunc:     TMDBProxyFunc(s.settings),
 		APIBaseHost:   stringFromAny(merged["tmdb_api_host"]),
 		ImageBaseHost: stringFromAny(merged["tmdb_image_host"]),
 	})
@@ -716,7 +731,6 @@ func (s *Service) ValidateTMDB(ctx context.Context, overrides map[string]any) (m
 		"image_ok":     image.OK,
 		"image_status": image.StatusCode,
 		"language":     language,
-		"proxy_used":   buildProxyURL(merged) != "",
 	}, nil
 }
 
@@ -737,7 +751,10 @@ func (s *Service) loadTaskConfig(task *domain.MediaOrganizeTask) (map[string]any
 	return cfg, nil
 }
 
-func (s *Service) buildPlan(ctx context.Context, taskID string, task *domain.MediaOrganizeTask, settingsDict map[string]any) (*Plan, error) {
+func (s *Service) buildPlan(ctx context.Context, taskID string, task *domain.MediaOrganizeTask) (*Plan, error) {
+	if s.planner == nil {
+		return nil, domain.Errorf(domain.CodeInternal, "媒体整理规划器未配置")
+	}
 	cfg, err := s.loadTaskConfig(task)
 	if err != nil {
 		return nil, err
@@ -749,8 +766,9 @@ func (s *Service) buildPlan(ctx context.Context, taskID string, task *domain.Med
 	if err := validateTaskActionConfig(cfg); err != nil {
 		return nil, err
 	}
-	_ = accountID
-	plan, err := s.planner.Build(ctx, taskID, task, cfg, settingsDict, PlannerHooks{
+	plannerSettings := PlannerSettings(s.settings)
+	ctx = driver.WithExtraAPIDelay(ctx, intFromAny(plannerSettings[settings.KeyMOAPIRequestIntervalMS], 300))
+	plan, err := s.planner.Build(ctx, taskID, task, cfg, plannerSettings, PlannerHooks{
 		Log:       func(msg string) { s.appendLog(taskID, msg) },
 		CheckStop: func() error { return s.checkStop(taskID) },
 		Progress:  func(info map[string]any) { s.updateProgress(taskID, info) },
@@ -770,7 +788,7 @@ func (s *Service) buildPlan(ctx context.Context, taskID string, task *domain.Med
 
 func (s *Service) applyPlanRunner(ctx context.Context, taskID string, plan *Plan, task *domain.MediaOrganizeTask, cfg map[string]any, accountID int64) map[string]any {
 	settingsDict := SettingsDict(s.settings)
-	ctx = s.withAPIDelay(ctx)
+	ctx = driver.WithExtraAPIDelay(ctx, intFromAny(settingsDict["api_request_interval_ms"], 300))
 
 	aborted := false
 	task.Status = domain.MediaOrganizeStatusRunning
@@ -835,14 +853,14 @@ func hasCompletedOrganizeChanges(plan *Plan) bool {
 	return changed
 }
 
-func (s *Service) launchRunner(taskID string, notifyOnComplete bool, fn func(context.Context) map[string]any) {
+func (s *Service) launchRunner(taskID, taskName string, notifyOnComplete bool, fn func(context.Context) map[string]any) {
 	go func() {
 		ctx := context.Background()
 		var summary map[string]any
 		defer func() {
 			s.finishRun(taskID)
 			if notifyOnComplete && summary != nil && s.bus != nil {
-				s.bus.Publish(ctx, eventbus.MediaOrganizeCompleted{TaskID: taskID, Summary: summary})
+				s.bus.Publish(ctx, eventbus.MediaOrganizeCompleted{TaskID: taskID, TaskName: taskName, Summary: summary})
 			}
 		}()
 		summary = fn(ctx)
@@ -1054,7 +1072,7 @@ func summarizePlan(plan *Plan, aborted bool) map[string]any {
 			}
 		case "skipped":
 			skipped++
-			if isNormalSkip(action.Error, action.Reason) {
+			if action.SkipKind == moplan.SkipNormal {
 				normalSkipped++
 			}
 		case "failed":
@@ -1074,7 +1092,7 @@ func summarizePlan(plan *Plan, aborted bool) map[string]any {
 		}
 		total++
 		skipped++
-		if isNormalSkip("", stringFromAny(item["reason"])) {
+		if item["skip_kind"] == moplan.SkipNormal {
 			normalSkipped++
 		}
 	}
@@ -1112,27 +1130,6 @@ func formatSummaryZh(summary map[string]any) string {
 		line += "（已中止）"
 	}
 	return line
-}
-
-func isNormalSkip(errText, reason string) bool {
-	text := errText
-	if text == "" {
-		text = reason
-	}
-	text = strings.TrimSpace(text)
-	// 限定原因格式，避免冲突文件名含“已整理”等字样时被误判。
-	return text == "已整理" || text == "已是目标名" ||
-		text == "目标已存在同名（未开启覆盖）" || text == "执行期间目标已存在同名" ||
-		strings.HasPrefix(text, "已并入「") ||
-		(strings.HasPrefix(text, "已合并到「") &&
-			(strings.HasSuffix(text, "（同一部作品，文件已自动并入，空目录将清理）") ||
-				strings.HasSuffix(text, "；源目录内文件将自动搬入该目录"))) ||
-		(strings.HasPrefix(text, "作品已在「") && strings.HasSuffix(text, "整理，文件已自动并入")) ||
-		strings.HasPrefix(text, "目录非空（")
-}
-
-func buildProxyURL(settingsDict map[string]any) string {
-	return tmdb.BuildProxyURL(proxyConfigFrom(settingsDict, ""))
 }
 
 func stringFromAny(v any) string {

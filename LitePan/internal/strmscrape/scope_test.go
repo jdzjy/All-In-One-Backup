@@ -163,9 +163,11 @@ func TestClearMatchAfterScrapeAndRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			info := tmdbInfo{TMDBID: "123", Title: "A", MediaType: MediaTypeMovie, PosterPath: "/poster.jpg"}
+			cfg := svc.GetSettings()
+			client := svc.newTMDBClient(cfg)
 			for _, rating := range []float64{0, 8, 9} {
 				info.Rating = rating
-				if _, err := svc.writeMatchedOpts(t.Context(), svc.newTMDBClient(), g, info, false, false); err != nil {
+				if err := svc.writeMatched(t.Context(), client, g, info, false, cfg); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -306,5 +308,26 @@ func TestScrapeExcludesSeasonBeforeGrouping(t *testing.T) {
 	_, _, err = svc.Rescrape(t.Context(), RescrapeRequest{StrmTaskID: 1, ItemID: itemID})
 	if appErr, ok := domain.AsAppError(err); !ok || appErr.Code != domain.CodeNotFound {
 		t.Fatalf("所有季均被排除后仍可按旧 ID 操作：%v", err)
+	}
+}
+
+func TestRemoveOnlyOwnedTVNFO(t *testing.T) {
+	svc, dir := scopedScrapeService(t, "")
+	g := workGroup{taskID: 1, relKey: "系列", absDir: dir}
+	path := filepath.Join(dir, "tvshow.nfo")
+	poster := filepath.Join(dir, "poster.jpg")
+	mustWrite(t, poster, "保留")
+	for _, modified := range []bool{true, false} {
+		mustWrite(t, path, "原始")
+		registerTestArtifacts(t, svc, 1, "系列", dir, path, poster)
+		if modified {
+			mustWrite(t, path, "用户编辑")
+		}
+		if err := svc.removeOwnedArtifacts(t.Context(), g, []string{path}); err != nil {
+			t.Fatal(err)
+		}
+		if fileExists(path) != modified || !fileExists(poster) {
+			t.Fatal("旧剧集 NFO 清理范围错误")
+		}
 	}
 }

@@ -3,12 +3,16 @@ package proxybase
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +37,97 @@ func ParseLitePanSTRMReference(value string) (STRMReference, bool) {
 func IsLitePanSTRMPath(value string) bool {
 	pathValue := LitePanPath(value)
 	return StrmPlayPathRE.MatchString(pathValue) || StrmPathPlayPathRE.MatchString(pathValue)
+}
+
+type PathResolver func(context.Context, int64, string, string) (string, error)
+
+func HasLitePanSTRMPrefix(value string) bool {
+	pathValue := strings.ToLower(LitePanPath(value))
+	if strings.HasPrefix(pathValue, "/api/strm/play/") || strings.HasPrefix(pathValue, "/api/strm/path/") {
+		return true
+	}
+	// 媒体库中带基址子路径的链接须完整匹配，直访路由仍只认根路径。
+	if !strings.Contains(pathValue, "/api/strm/") {
+		return false
+	}
+	_, ok := strm.ParsePlayReference(value)
+	return ok
+}
+
+// ResolveSTRMRequest 直接访问播放入口时，必须先验证原始转义路径，再查网盘。
+func ResolveSTRMRequest(w http.ResponseWriter, r *http.Request, svc *strm.Service, resolvePath PathResolver) (STRMReference, bool) {
+	path := r.URL.EscapedPath()
+	ref, ok := ParseLitePanSTRMReference(path)
+	if !ok {
+		http.NotFound(w, r)
+		return STRMReference{}, false
+	}
+	valid, err := svc.MatchToken(r.Context(), ref.Token)
+	if err != nil || !valid {
+		http.Error(w, "permission denied", http.StatusForbidden)
+		return STRMReference{}, false
+	}
+	if svc.SignatureEnabled() {
+		unsigned := strings.TrimSuffix(path, "/s/"+ref.Signature)
+		if ref.Signature == "" || !svc.VerifySignature(unsigned, ref.Signature) {
+			http.Error(w, "permission denied", http.StatusForbidden)
+			return STRMReference{}, false
+		}
+	}
+	ref.FileID, err = resolveFileID(r.Context(), ref, resolvePath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return STRMReference{}, false
+	}
+	return ref, true
+}
+
+// ResolveLitePanSTRM 用于媒体服务器已提供的播放地址和预热，不作为外部请求的鉴权入口。
+func ResolveLitePanSTRM(ctx context.Context, value string, resolvePath PathResolver) (int64, string, bool, error) {
+	ref, ok := ParseLitePanSTRMReference(value)
+	if !ok {
+		return 0, "", false, nil
+	}
+	fileID, err := resolveFileID(ctx, ref, resolvePath)
+	if err != nil {
+		return 0, "", true, err
+	}
+	return ref.AccountID, fileID, true, nil
+}
+
+func resolveFileID(ctx context.Context, ref STRMReference, resolvePath PathResolver) (string, error) {
+	if !ref.PathBased {
+		return ref.FileID, nil
+	}
+	if resolvePath == nil {
+		return "", domain.Errf(domain.CodeNotImplement)
+	}
+	return resolvePath(ctx, ref.AccountID, ref.RootID, ref.RelativePath)
+}
+
+var (
+	baseHTMLPlayerPathRE = regexp.MustCompile(`(?i)^(?:/?emby)?/?web/modules/htmlvideoplayer/basehtmlplayer\.js$`)
+	htmlCrossOriginRE    = regexp.MustCompile(`mediaSource\.IsRemote\s*&&\s*(?:"DirectPlay"\s*===\s*playMethod|playMethod\s*===\s*"DirectPlay")\s*\?\s*null\s*:\s*"anonymous"`)
+)
+
+func IsBaseHTMLPlayer(fullPath string) bool {
+	return baseHTMLPlayerPathRE.MatchString(fullPath)
+}
+
+func PatchBaseHTMLPlayer(resp *BufferedResponse) {
+	if resp.StatusCode != http.StatusOK || len(resp.Body) == 0 {
+		return
+	}
+	body := resp.Body
+	crossOriginGuard := []byte(";try{(function(){var s=Element.prototype.setAttribute;Element.prototype.setAttribute=function(n,v){if(this&&this.tagName&&/^(VIDEO|AUDIO)$/i.test(this.tagName)&&String(n).toLowerCase()==='crossorigin')return;return s.call(this,n,v)};try{Object.defineProperty(HTMLMediaElement.prototype,'crossOrigin',{get:function(){return null},set:function(){return null},configurable:true})}catch(e){}})()}catch(e){};")
+	body = htmlCrossOriginRE.ReplaceAll(body, []byte("null"))
+	if !bytes.Contains(body, []byte("HTMLMediaElement.prototype,'crossOrigin'")) {
+		body = append(crossOriginGuard, body...)
+	}
+	resp.Body = body
+	resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	resp.Header.Set("Cache-Control", "no-store")
+	resp.Header.Del("Content-Encoding")
 }
 
 // 普通转发不复制逐跳头；升级请求由 ReverseProxy 单独处理。
@@ -213,22 +308,40 @@ func EmbyClientName(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	for _, key := range []string{"X-Emby-Authorization", "Authorization"} {
-		raw := strings.TrimSpace(r.Header.Get(key))
-		if raw == "" {
-			continue
-		}
-		for _, part := range strings.Split(raw, ",") {
-			part = strings.TrimSpace(part)
-			if len(part) >= len("MediaBrowser ") && strings.EqualFold(part[:len("MediaBrowser ")], "MediaBrowser ") {
-				part = strings.TrimSpace(part[len("MediaBrowser "):])
-			}
-			if len(part) >= len("Client=") && strings.EqualFold(part[:len("Client=")], "Client=") {
-				return strings.Trim(part[len("Client="):], `"' `)
-			}
-		}
+	if client := EmbyAuthorizationField(r, "Client"); client != "" {
+		return client
 	}
 	return strings.TrimSpace(r.Header.Get("X-Emby-Client"))
+}
+
+func EmbyAuthorizationField(r *http.Request, field string) string {
+	for _, key := range []string{"X-Emby-Authorization", "Authorization"} {
+		if value, _ := parseAuthorizationField(r.Header.Get(key), field); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func parseAuthorizationField(raw, field string) (value string, unambiguous bool) {
+	unambiguous = true
+	for part := range strings.SplitSeq(raw, ",") {
+		// 分隔符落在引号内时，不能据此将认证头合并为单一令牌。
+		if strings.Count(part, `"`)%2 != 0 {
+			unambiguous = false
+		}
+		part = strings.TrimSpace(part)
+		if len(part) >= len("MediaBrowser ") && strings.EqualFold(part[:len("MediaBrowser ")], "MediaBrowser ") {
+			part = strings.TrimSpace(part[len("MediaBrowser "):])
+		}
+		if key, v, ok := strings.Cut(part, "="); ok && strings.EqualFold(strings.TrimSpace(key), field) {
+			if value != "" {
+				return value, false
+			}
+			value = strings.Trim(v, `"' `)
+		}
+	}
+	return value, unambiguous
 }
 
 // NormalizeClientKeywords 规范化用分号分隔的客户端关键字列表。
@@ -282,4 +395,91 @@ func splitClientKeywords(value string) []string {
 		}
 	}
 	return keywords
+}
+
+// ViewerQuery 只把播放器的认证参数带给条目查询。
+func ViewerQuery(r *http.Request) url.Values {
+	q := r.URL.Query()
+	for key := range q {
+		switch strings.ToLower(key) {
+		case "api_key", "apikey", "x-emby-token", "x-mediabrowser-token", "access_token":
+		default:
+			delete(q, key)
+		}
+	}
+	return q
+}
+
+// PlaybackViewer 仅用于隔离上游已授权的播放缓存，不单独作为授权依据。
+func PlaybackViewer(r *http.Request) string {
+	q := ViewerQuery(r)
+	for _, key := range []string{"Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie"} {
+		for _, v := range r.Header.Values(key) {
+			if v != "" {
+				q.Add("header:"+key, v)
+			}
+		}
+	}
+	// 取流时播放器可能只保留查询参数。只合并明确相同的令牌，Cookie 和其他认证方式仍独立隔离。
+	viewer := url.Values{}
+	for key, values := range q {
+		for _, value := range values {
+			if key == "header:Cookie" {
+				viewer.Add(key, value)
+				continue
+			}
+			if key == "header:Authorization" || key == "header:X-Emby-Authorization" {
+				scheme, _, _ := strings.Cut(value, " ")
+				token, ok := parseAuthorizationField(value, "Token")
+				if !strings.EqualFold(scheme, "MediaBrowser") || !ok && token != "" {
+					viewer.Add(key, value)
+					continue
+				}
+				value = token
+			}
+			if value == "" {
+				continue
+			}
+			if token := viewer.Get("token"); token != "" && token != value {
+				// 无法判断上游优先采用哪份凭据，沿用完整请求的隔离边界。
+				return viewerHash(q)
+			}
+			viewer.Set("token", value)
+		}
+	}
+	return viewerHash(viewer)
+}
+
+func viewerHash(q url.Values) string {
+	if len(q) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(q.Encode()))
+	return string(sum[:])
+}
+
+func MediaSourceID(source map[string]any) string {
+	for _, key := range []string{"Id", "ID"} {
+		if v := source[key]; v != nil {
+			return strings.TrimSpace(fmt.Sprint(v))
+		}
+	}
+	return ""
+}
+
+func StripMediaSourcePrefix(value string) string {
+	return strings.TrimPrefix(value, "mediasource_")
+}
+
+// SelectMediaSource 匹配指定版本。只有条目和播放信息都没有其他版本时，才允许回退到公共 Path。
+func SelectMediaSource(sources []map[string]any, mediaSourceID string, multiple bool) (source map[string]any, allowItemPath bool) {
+	target := StripMediaSourcePrefix(mediaSourceID)
+	single := !multiple && len(sources) <= 1
+	for _, src := range sources {
+		id := StripMediaSourcePrefix(MediaSourceID(src))
+		if target != "" && id == target || single && (id == "" || target == "") {
+			return src, single
+		}
+	}
+	return nil, single && len(sources) == 0
 }

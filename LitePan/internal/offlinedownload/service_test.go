@@ -1165,7 +1165,7 @@ func TestBuiltinMagnetRecoversPartFileAndPersistsCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	open := func() (*gotorrent.Client, *gotorrent.Torrent) {
+	open := func() (*gotorrent.Client, *gotorrent.Torrent, func()) {
 		t.Helper()
 		client, err := gotorrent.NewClient(localTorrentTestConfig(t.TempDir()))
 		if err != nil {
@@ -1176,28 +1176,28 @@ func TestBuiltinMagnetRecoversPartFileAndPersistsCompletion(t *testing.T) {
 			client.Close()
 			t.Fatal(err)
 		}
-		tor, err := addBuiltinMagnetTorrent(client, spec, baseDir)
+		tor, release, err := addBuiltinMagnetTorrent(client, spec, baseDir)
 		if err != nil {
 			client.Close()
 			t.Fatal(err)
 		}
-		return client, tor
+		return client, tor, release
 	}
 
-	client, tor := open()
+	client, tor, release := open()
 	if got := tor.BytesCompleted(); got != 0 {
 		t.Fatalf("空完成度库不应直接信任 part 文件: got=%d", got)
 	}
 	verifyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := tor.VerifyDataContext(verifyCtx); err != nil {
 		cancel()
-		tor.Drop()
+		release()
 		client.Close()
 		t.Fatalf("校验已有 part 文件失败: %v", err)
 	}
 	if err := waitBuiltinMagnetVerificationSettled(verifyCtx, tor); err != nil {
 		cancel()
-		tor.Drop()
+		release()
 		client.Close()
 		t.Fatalf("等待已有 part 文件校验完成失败: %v", err)
 	}
@@ -1208,12 +1208,12 @@ func TestBuiltinMagnetRecoversPartFileAndPersistsCompletion(t *testing.T) {
 	if err := syncBuiltinMagnetCompletion(baseDir); err != nil {
 		t.Fatalf("同步磁力断点失败: %v", err)
 	}
-	tor.Drop()
+	release()
 	client.Close()
 
-	reopenedClient, reopened := open()
+	reopenedClient, reopened, releaseReopened := open()
 	defer reopenedClient.Close()
-	defer reopened.Drop()
+	defer releaseReopened()
 	if got := reopened.BytesCompleted(); got != int64(len(data)) {
 		t.Fatalf("重开后断点未恢复: got=%d want=%d", got, len(data))
 	}
@@ -1233,16 +1233,16 @@ func TestAddBuiltinMagnetTorrentRejectsConcurrentDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := addBuiltinMagnetTorrent(client, firstSpec, filepath.Join(t.TempDir(), "first"))
+	_, release, err := addBuiltinMagnetTorrent(client, firstSpec, filepath.Join(t.TempDir(), "first"))
 	if err != nil {
 		t.Fatalf("首次添加失败: %v", err)
 	}
-	defer first.Drop()
+	defer release()
 	secondSpec, err := gotorrent.TorrentSpecFromMagnetUri(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = addBuiltinMagnetTorrent(client, secondSpec, filepath.Join(t.TempDir(), "second"))
+	_, _, err = addBuiltinMagnetTorrent(client, secondSpec, filepath.Join(t.TempDir(), "second"))
 	if !errors.Is(err, errBuiltinMagnetAlreadyActive) {
 		t.Fatalf("并发重复任务应被拒绝: %v", err)
 	}
@@ -1305,11 +1305,11 @@ func TestBuiltinMagnetDownloadsFromMockPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tor, err := addBuiltinMagnetTorrent(leecher, spec, downloadDir)
+	tor, release, err := addBuiltinMagnetTorrent(leecher, spec, downloadDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tor.Drop()
+	defer release()
 
 	// 竞态检测会显著拖慢 torrent 分片校验，给本机 peer 足够时间，避免把调度抖动误判为下载失败。
 	downloadCtx, cancelDownload := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1421,6 +1421,11 @@ func TestRecordRoundTripPreservesMagnetDiagnostics(t *testing.T) {
 }
 
 func TestBuiltinHelpersHandleNamesAndRanges(t *testing.T) {
+	for _, name := range []string{".", "..", " .. "} {
+		if safeBuiltinFileName(name) != "download.bin" {
+			t.Fatalf("文件名可指向目录: %q", name)
+		}
+	}
 	if got := builtinMagnetTaskName("磁力链接任务", "真实电影.mkv", ""); got != "真实电影.mkv" {
 		t.Fatalf("占位名不应覆盖磁力元数据文件名: %q", got)
 	}
@@ -1504,6 +1509,11 @@ func TestBuiltinStopCancelsActiveDownload(t *testing.T) {
 	}
 	svc.mu.Lock()
 	running := len(svc.builtinRun)
+	for _, task := range svc.tasks {
+		if task.Status == "failed" {
+			t.Error("服务停止误记为下载失败")
+		}
+	}
 	svc.mu.Unlock()
 	if running != 0 {
 		t.Fatalf("停止后仍有 %d 个下载协程", running)
@@ -1745,5 +1755,54 @@ func TestValidateSchemesAcceptsThunderAndMagnet(t *testing.T) {
 func TestDisplayNameForThunder(t *testing.T) {
 	if got := displayNameForURL("thunder://QUFodHRwOi8vZXhhbXBsZS5jb20v"); got != "迅雷链接任务" {
 		t.Fatalf("thunder 显示名错误: %q", got)
+	}
+}
+
+func TestBuiltinHTTPResumeChecksVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, validator string
+		change          bool
+		want            string
+	}{
+		{"同一版本续传", `"v1"`, false, "abcdef"},
+		{"源已更新", `"v1"`, true, "uvwxyz"},
+		{"无版本重下", "", false, "uvwxyz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") != "" {
+					if r.Header.Get("If-Range") != `"v1"` || tc.validator == "" || r.Header.Get("Range") != "bytes=3-" {
+						t.Error("断点缺少版本或位置校验")
+					}
+					w.Header().Set("ETag", `"v1"`)
+					if tc.change {
+						w.Header().Set("ETag", `"v2"`)
+					}
+					w.Header().Set("Content-Range", "bytes 3-5/6")
+					w.WriteHeader(206)
+					_, _ = w.Write([]byte("def"))
+					return
+				}
+				w.Header().Set("ETag", `"v2"`)
+				_, _ = w.Write([]byte("uvwxyz"))
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "movie")
+			if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			repo := newOfflineTaskRepo()
+			task := &Task{TaskID: "test", Name: "movie", LocalTempPath: path, Source: server.URL, ProviderKind: ProviderBuiltin, HTTPValidator: tc.validator}
+			if err := repo.Upsert(t.Context(), recordFromTask(task)); err != nil {
+				t.Fatal(err)
+			}
+			svc := New(Options{DataDir: dir, Repo: repo})
+			svc.executeBuiltinURLDownload(t.Context(), task.TaskID)
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("断点文件=%q, err=%v", got, err)
+			}
+		})
 	}
 }

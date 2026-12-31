@@ -1,8 +1,10 @@
 // 搜索结果链接类型
 export interface ResultLink {
+  tags?: string[];
   type: string;
   url: string;
   password?: string;
+  datetime?: string;
 }
 
 // 搜索结果项类型
@@ -19,11 +21,14 @@ export interface ResultItem {
 
 // 按网盘类型合并的结果项
 export interface MergedResultItem {
+  tags?: string[];
   url: string;
   password?: string;
   note: string;
   datetime?: string;
   source?: string;  // 数据来源（频道或插件名称）
+  validity?: LinkValidity;
+  activity?: MagnetActivity;
 }
 
 // 按网盘类型合并的结果
@@ -33,9 +38,12 @@ export interface MergedResults {
 
 // API响应类型
 export interface SearchResponse {
+  tags_version?: number;
   total: number;
   results: ResultItem[];
   merged_by_type: MergedResults;
+  pending_sources?: number;
+  sources?: Record<string, { state: string; pending?: number }>;
 }
 
 // 健康状态类型
@@ -80,6 +88,8 @@ export interface HealthStatus {
   plugins: string[];
   channels: string[];
   auth_enabled?: boolean;
+  magnet_activity_version?: number;
+  magnet_activity_mode?: MagnetMode;
   // 旧版本后端不返回该字段，界面需按缺失处理
   liveness?: LivenessReport;
 }
@@ -144,6 +154,61 @@ export interface LinkHealthRecord {
   checked_at: number;
   expires_at: number;
   normalized_url?: string;
+  validity?: LinkValidity;
+}
+
+export interface LinkValidity {
+  status: 'valid' | 'invalid' | 'unknown';
+  checked_at?: number;
+  expires_at?: number;
+}
+
+export type MagnetMode = 'listed' | 'public';
+export interface MagnetTrackerReport {
+  id: string;
+  operator: string;
+  transport: 'https' | 'udp';
+  embedded: boolean;
+  reason?: string;
+  seeders?: number;
+  leechers?: number;
+}
+
+export interface MagnetActivity {
+  status: 'seeded' | 'peers_only' | 'none_reported' | 'unknown';
+  grade?: 'S' | 'A' | 'B' | 'C' | 'D' | 'E';
+  scope?: 'v1' | 'v2';
+  source?: 'tracker';
+  reason?: string;
+  seeders?: number;
+  leechers?: number;
+  reported_by?: string;
+  reports: number;
+  consulted: number;
+  tracker_reports?: MagnetTrackerReport[];
+  partial: boolean;
+  budget_limited: boolean;
+  observed_at?: number;
+  expires_at?: number;
+  retry_at?: number;
+}
+
+export interface ActivityPlan {
+  revision: string;
+  route: 'direct-v4' | 'socks5-v4';
+  targets: { id: string; operator: string; transport: 'https' | 'udp' }[];
+}
+
+export interface MagnetRequest extends LinkCheckItem {
+  source: string;
+  magnet_activity: MagnetMode;
+  activity_plan?: ActivityPlan;
+  magnet_details?: boolean;
+}
+
+export interface MagnetStatus extends LinkValidity {
+  activity: MagnetActivity;
+  activity_plan?: ActivityPlan;
 }
 
 export interface LinkCheckItem {
@@ -159,8 +224,10 @@ export interface LinkCheckResult {
   state: LinkHealthState;
   summary?: string;
   cache_hit: boolean;
+  activity?: MagnetActivity;
   checked_at: number;
   expires_at: number;
+  validity?: LinkValidity;
 }
 
 export interface LinkCheckResponse {

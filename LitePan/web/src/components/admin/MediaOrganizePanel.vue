@@ -25,7 +25,6 @@ import {
   fetchMediaOrganizeProgress,
   fetchMediaOrganizeTasks,
   planMediaOrganizeTask,
-  searchMediaOrganizeTmdb,
   setMediaOrganizeBinding,
   stopMediaOrganizeTask,
   testMediaOrganizeTmdb,
@@ -48,7 +47,7 @@ import AdminTableActionBtn from "@/components/admin/AdminTableActionBtn.vue";
 import AdminRowActions from "@/components/admin/AdminRowActions.vue";
 import type { AdminRunStatusVariant } from "@/components/admin/adminRunStatus";
 import AppButton from "@/components/base/AppButton.vue";
-import AppInput from "@/components/base/AppInput.vue";
+import TmdbMatchPicker from "@/components/admin/TmdbMatchPicker.vue";
 import AppModal from "@/components/base/AppModal.vue";
 import TaskTileDialog from "@/components/admin/TaskTileDialog.vue";
 import TaskSourceTile from "@/components/admin/TaskSourceTile.vue";
@@ -66,15 +65,7 @@ import {
   type PlanGroup,
   type PlanNeedsMatch,
 } from "@/composables/useOrganizePlanPreview";
-import {
-  hitId,
-  hitKey,
-  hitMediaType,
-  hitPosterURL,
-  hitTitle,
-  hitTypeLabel,
-  hitYear,
-} from "@/utils/tmdbHit";
+import { hitId, hitMediaType, hitTitle } from "@/utils/tmdbHit";
 import { confirm } from "@/composables/useConfirm";
 import { toast } from "@/composables/useToast";
 import { runTmdbTest } from "@/composables/useTmdbTest";
@@ -200,7 +191,8 @@ const logs = ref<MediaOrganizeLogEntry[]>([]);
 const logBodyRef = ref<HTMLElement | null>(null);
 const quickLogBodyRef = ref<HTMLElement | null>(null);
 const logAutoCloseOnFinish = ref(false);
-let logPollTimer: number | null = null;
+type LogPoll = { taskId: string; timer?: number };
+let logPoll: LogPoll | undefined;
 let logAutoCloseTimer: number | null = null;
 
 const planOpen = ref(false);
@@ -213,6 +205,7 @@ const planEditingId = ref<string | null>(null);
 const planEditingName = ref("");
 const planEditingSaving = ref(false);
 const tmdbTesting = ref(false);
+let planRevision = 0;
 let planProgressTimer: number | null = null;
 const aiClock = ref(Date.now());
 let aiAttemptToken = 0;
@@ -267,24 +260,14 @@ const emptyPlanDescription = computed(() => {
 
 const matchOpen = ref(false);
 const matchTarget = ref<PlanNeedsMatch | null>(null);
-const matchQuery = ref("");
 const matchSearchType = ref<"movie" | "tv">("movie");
-const matchSearching = ref(false);
 const matchApplying = ref(false);
-const candidates = ref<MediaOrganizeTmdbSearchHit[]>([]);
-const selectedCandidateKey = ref("");
-
-const matchTypeOptions = [
-  { value: "movie", label: "电影" },
-  { value: "tv", label: "剧集" },
-];
+const selectedCandidate = ref<MediaOrganizeTmdbSearchHit | null>(null);
 
 function openMatch(entry: PlanNeedsMatch) {
   matchTarget.value = entry;
-  matchQuery.value = entry.title || entry.dir_name || "";
   matchSearchType.value = entry.media_kind === "tv" ? "tv" : "movie";
-  candidates.value = [];
-  selectedCandidateKey.value = "";
+  selectedCandidate.value = null;
   matchOpen.value = true;
 }
 
@@ -317,34 +300,14 @@ function openMatchGroup(group: PlanGroup) {
 function closeMatch() {
   matchOpen.value = false;
   matchTarget.value = null;
-  candidates.value = [];
-  selectedCandidateKey.value = "";
-}
-
-async function searchMatchCandidates() {
-  const q = matchQuery.value.trim();
-  if (!q) {
-    toast.error("请输入片名或 TMDB ID");
-    return;
-  }
-  matchSearching.value = true;
-  try {
-    const results = await searchMediaOrganizeTmdb({ query: q, media_type: matchSearchType.value });
-    candidates.value = Array.isArray(results) ? results.slice(0, 20) : [];
-    selectedCandidateKey.value = candidates.value[0] ? hitKey(candidates.value[0]) : "";
-    if (!candidates.value.length) toast.error("没有找到候选，可尝试切换类型或直接输入 TMDB ID");
-  } catch (e) {
-    toast.error(getApiErrorMessage(e, "搜索失败"));
-  } finally {
-    matchSearching.value = false;
-  }
+  selectedCandidate.value = null;
 }
 
 async function applyMatchBinding() {
-  if (!matchTarget.value || !planTaskId.value || !selectedCandidateKey.value) return;
-  const hit = candidates.value.find((c) => hitKey(c) === selectedCandidateKey.value);
-  if (!hit) return;
+  const hit = selectedCandidate.value;
+  if (!matchTarget.value || !planTaskId.value || !hit) return;
   const selectedMediaType = hitMediaType(hit) === "tv" ? "tv" : "movie";
+  const revision = planRevision;
   matchApplying.value = true;
   try {
     const result = await setMediaOrganizeBinding(
@@ -353,6 +316,7 @@ async function applyMatchBinding() {
       hitId(hit),
       selectedMediaType,
     );
+    if (revision !== planRevision) return;
     closeMatch();
     if (result.plan) {
       preview.loadPlan(result.plan);
@@ -553,6 +517,10 @@ function openRootPicker() {
 }
 
 function onSourceFolderPicked(payload: { accountId: number; parentId: string; path: string }) {
+  if (form.account_id !== payload.accountId) {
+    form.target_root = "";
+    form.target_root_id = "";
+  }
   form.account_id = payload.accountId;
   form.target_directory = payload.path || "/";
   form.target_directory_id = payload.parentId;
@@ -680,10 +648,7 @@ async function handleDelete(task: MediaOrganizeTask) {
 async function handleStop(task: MediaOrganizeTask) {
   const idx = tasks.value.findIndex((t) => t.id === task.id);
   if (idx >= 0) tasks.value[idx] = { ...tasks.value[idx], status: "stopping" };
-  if (logTaskId.value === task.id) {
-    void loadLogs(task.id);
-    startLogPolling(task.id);
-  }
+  if (logTaskId.value === task.id) startLogPolling(task.id);
   try {
     await stopMediaOrganizeTask(task.id);
     toast.info("已请求停止");
@@ -714,10 +679,11 @@ function patchTaskFromLogs(taskId: string, status?: string, lastRunResult?: Medi
   }
 }
 
-async function loadLogs(taskId: string) {
+async function loadLogs(poll: LogPoll) {
+  const { taskId } = poll;
   try {
     const data = await fetchMediaOrganizeLogs(taskId);
-    if (logTaskId.value !== taskId) return;
+    if (logPoll !== poll) return;
     if (quickTask.value?.id === taskId && quickRunning.value && !data.is_running) {
       quickRunning.value = false;
       emit("quick-complete");
@@ -726,11 +692,11 @@ async function loadLogs(taskId: string) {
     patchTaskFromLogs(taskId, data.status, data.last_run_result);
     if (!data.is_running && !["running", "planning", "stopping"].includes(data.status)) {
       stopLogPolling();
-      if (logAutoCloseOnFinish.value && logTaskId.value === taskId) {
-        scheduleLogPanelAutoClose();
-      }
+      if (logAutoCloseOnFinish.value) scheduleLogPanelAutoClose();
+      return;
     }
   } catch {}
+  if (logPoll === poll) poll.timer = window.setTimeout(() => void loadLogs(poll), 1000);
 }
 
 function openLogPanel(task: MediaOrganizeTask, options?: { autoCloseOnFinish?: boolean }) {
@@ -739,7 +705,6 @@ function openLogPanel(task: MediaOrganizeTask, options?: { autoCloseOnFinish?: b
   logTaskName.value = task.task_name;
   logs.value = [];
   logAutoCloseOnFinish.value = options?.autoCloseOnFinish ?? isTaskActive(task);
-  void loadLogs(task.id);
   startLogPolling(task.id);
 }
 
@@ -767,17 +732,15 @@ function clearLogAutoCloseTimer() {
 }
 
 function startLogPolling(taskId: string) {
+  if (logPoll?.taskId === taskId) return;
   stopLogPolling();
-  logPollTimer = window.setInterval(() => {
-    void loadLogs(taskId);
-  }, 1000);
+  logPoll = { taskId };
+  void loadLogs(logPoll);
 }
 
 function stopLogPolling() {
-  if (logPollTimer) {
-    window.clearInterval(logPollTimer);
-    logPollTimer = null;
-  }
+  window.clearTimeout(logPoll?.timer);
+  logPoll = undefined;
 }
 
 function startPlanProgressPolling(taskId: string) {
@@ -786,13 +749,15 @@ function startPlanProgressPolling(taskId: string) {
   const tick = async () => {
     try {
       const next = await fetchMediaOrganizeProgress(taskId);
+      if (planProgressTimer !== timer) return;
       planProgress.value = next;
       if (next.stage === "ai_recognition") startAIWaitTimer(next.ai_attempt_started_at);
       else stopAIWaitTimer();
     } catch {}
   };
+  const timer = window.setInterval(tick, 1200);
+  planProgressTimer = timer;
   void tick();
-  planProgressTimer = window.setInterval(tick, 1200);
 }
 
 function stopPlanProgressPolling() {
@@ -827,34 +792,38 @@ function stopAIWaitTimer() {
 }
 
 async function runPlanGeneration(taskId: string, successMessage = "", errorMessage = "计划生成失败") {
+  const revision = ++planRevision;
   planLoading.value = true;
   startPlanProgressPolling(taskId);
   try {
     const result = await planMediaOrganizeTask(taskId);
+    if (revision !== planRevision) return;
     preview.loadPlan(result.plan);
     if (successMessage) toast.success(successMessage);
   } catch (e) {
-    toast.error(getApiErrorMessage(e, errorMessage));
+    if (revision === planRevision) toast.error(getApiErrorMessage(e, errorMessage));
   } finally {
-    stopPlanProgressPolling();
-    planLoading.value = false;
+    if (revision === planRevision) {
+      stopPlanProgressPolling();
+      planLoading.value = false;
+    }
   }
 }
 
 async function previewPlan(task: MediaOrganizeTask) {
+  const revision = ++planRevision;
+  stopPlanProgressPolling();
   planTaskId.value = task.id;
   planTaskName.value = task.task_name;
   preview.loadPlan(null);
   planOpen.value = true;
   planLoading.value = true;
-  try {
-    const existing = await fetchMediaOrganizePlan(task.id).catch(() => null);
-    if (existing && ((existing.actions?.length ?? 0) > 0 || (existing.skipped?.length ?? 0) > 0)) {
-      preview.loadPlan(existing);
-      return;
-    }
-  } finally {
+  const existing = await fetchMediaOrganizePlan(task.id).catch(() => null);
+  if (revision !== planRevision) return;
+  if (existing && ((existing.actions?.length ?? 0) > 0 || (existing.skipped?.length ?? 0) > 0)) {
+    preview.loadPlan(existing);
     planLoading.value = false;
+    return;
   }
   await runPlanGeneration(task.id);
 }
@@ -904,6 +873,8 @@ function closePlanDialog() {
 }
 
 function resetPlanDialog() {
+  planRevision++;
+  planLoading.value = false;
   planOpen.value = false;
   planTaskId.value = null;
   planTaskName.value = "";
@@ -914,10 +885,13 @@ function resetPlanDialog() {
 }
 
 async function applyPlan() {
-  if (!planTaskId.value) return;
+  const taskId = planTaskId.value;
+  if (!taskId || planLoading.value || planApplying.value) return;
+  const revision = planRevision;
   planApplying.value = true;
   try {
-    await applyMediaOrganizeTask(planTaskId.value);
+    await applyMediaOrganizeTask(taskId);
+    if (revision !== planRevision) return;
     if (quickTask.value) {
       quickRunning.value = true;
       quickStopping.value = false;
@@ -926,7 +900,6 @@ async function applyPlan() {
       return;
     }
     toast.success("计划已开始执行，可在日志中查看进度");
-    const taskId = planTaskId.value;
     closePlanDialog();
     const task = tasks.value.find((t) => t.id === taskId);
     if (task) openLogPanel(task, { autoCloseOnFinish: true });
@@ -971,6 +944,7 @@ async function commitPlanActionEdit(action: MediaOrganizePlanAction) {
   planEditingSaving.value = true;
   try {
     const result = await updateMediaOrganizePlanAction(taskId, action.id, newName);
+    if (taskId !== planTaskId.value) return;
     action.target_name = result.action?.target_name || newName;
     if (!action.metadata) action.metadata = {};
     action.metadata.edited = true;
@@ -998,6 +972,7 @@ async function removePlanAction(action: MediaOrganizePlanAction) {
   }
   try {
     await deleteMediaOrganizePlanAction(taskId, action.id);
+    if (taskId !== planTaskId.value) return;
     preview.relocates.value = preview.relocates.value.filter((a) => a.id !== action.id);
   } catch (e) {
     toast.error(getApiErrorMessage(e, "删除失败"));
@@ -1026,6 +1001,7 @@ async function removePlanGroup(group: PlanGroup) {
       taskId,
       toRemove.map((a) => a.id),
     );
+    if (taskId !== planTaskId.value) return;
     const removedSet = new Set(result.removed ?? []);
     preview.relocates.value = preview.relocates.value.filter((a) => !removedSet.has(a.id));
     toast.success(`已移除 ${removedSet.size} 项`);
@@ -1035,9 +1011,10 @@ async function removePlanGroup(group: PlanGroup) {
 }
 
 watch(logs, async () => {
-  await nextTick();
   const body = quickLogBodyRef.value ?? logBodyRef.value;
-  if (body) body.scrollTop = body.scrollHeight;
+  if (!body || body.scrollHeight - body.clientHeight - body.scrollTop > 2) return;
+  await nextTick();
+  body.scrollTop = body.scrollHeight;
 });
 
 onMounted(async () => {
@@ -1049,10 +1026,7 @@ let activatedOnce = false;
 onActivated(() => {
   if (activatedOnce) {
     void loadTasks(true);
-    if (logTaskId.value) {
-      void loadLogs(logTaskId.value);
-      startLogPolling(logTaskId.value);
-    }
+    if (logTaskId.value) startLogPolling(logTaskId.value);
     if (planOpen.value && planLoading.value && planTaskId.value) {
       startPlanProgressPolling(planTaskId.value);
     }
@@ -1069,7 +1043,10 @@ function stopPageActivity() {
 }
 
 onDeactivated(stopPageActivity);
-onUnmounted(stopPageActivity);
+onUnmounted(() => {
+  planRevision++;
+  stopPageActivity();
+});
 
 defineExpose({
   openCreate,
@@ -1643,52 +1620,17 @@ defineExpose({
         <div class="organize-match__target">
           为「{{ matchTarget.title || matchTarget.dir_name || "该作品" }}」选择 TMDB 影片
         </div>
-        <div class="organize-match__row">
-          <div class="organize-match__type">
-            <AppSelect v-model="matchSearchType" :options="matchTypeOptions" />
-          </div>
-          <div class="organize-match__query">
-            <AppInput
-              v-model="matchQuery"
-              placeholder="片名或 TMDB ID"
-              @keydown.enter.prevent="searchMatchCandidates"
-            />
-          </div>
-          <AppButton type="button" variant="secondary" :disabled="matchSearching" @click="searchMatchCandidates">
-            {{ matchSearching ? "搜索中…" : "搜索" }}
-          </AppButton>
-        </div>
-        <div class="organize-match__grid">
-          <button
-            v-for="hit in candidates"
-            :key="hitKey(hit)"
-            type="button"
-            class="organize-match__card"
-            :class="{ 'organize-match__card--active': selectedCandidateKey === hitKey(hit) }"
-            @click="selectedCandidateKey = hitKey(hit)"
-          >
-            <div class="organize-match__card-poster">
-              <img v-if="hitPosterURL(hit)" :src="hitPosterURL(hit)" :alt="hitTitle(hit)" loading="lazy" />
-              <span v-else class="organize-match__card-ph">无图</span>
-            </div>
-            <div class="organize-match__card-body">
-              <div class="organize-match__card-title" :title="hitTitle(hit)">{{ hitTitle(hit) }}</div>
-              <div class="organize-match__card-sub">
-                <span class="organize-match__hit-type" :data-type="hitMediaType(hit)">{{ hitTypeLabel(hit) }}</span>
-                <span v-if="hitYear(hit)">{{ hitYear(hit) }}</span>
-                <span class="organize-match__card-id">TMDB {{ hitId(hit) }}</span>
-              </div>
-            </div>
-          </button>
-          <p v-if="!candidates.length && !matchSearching" class="organize-match__empty">
-            填写片名或 TMDB ID 后点击「搜索」，可凭海报和类型选择
-          </p>
-        </div>
+        <TmdbMatchPicker
+          v-model="selectedCandidate"
+          v-model:media-type="matchSearchType"
+          mode="organize"
+          :initial-query="matchTarget.title || matchTarget.dir_name || ''"
+        />
         <div class="organize-match__foot">
           <AppButton
             type="button"
             variant="primary"
-            :disabled="!selectedCandidateKey || matchApplying"
+            :disabled="!selectedCandidate || matchApplying"
             @click="applyMatchBinding"
           >
             {{ matchApplying ? "绑定中…" : "绑定并更新计划" }}
@@ -2060,128 +2002,6 @@ defineExpose({
 .organize-match__target {
   margin-bottom: 12px;
   font-size: 13px;
-  color: var(--text-muted);
-}
-
-.organize-match__row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-bottom: 12px;
-}
-
-.organize-match__type {
-  width: 96px;
-  flex: 0 0 96px;
-}
-
-.organize-match__query {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.organize-match__grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  max-height: 300px;
-  overflow-y: auto;
-}
-
-.organize-match__card {
-  display: flex;
-  gap: 10px;
-  padding: 8px;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-control);
-  background: var(--surface-sunken);
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.15s;
-}
-
-.organize-match__card--active {
-  border-color: var(--brand);
-}
-
-.organize-match__card-poster {
-  width: 52px;
-  height: 74px;
-  flex: none;
-  border-radius: var(--radius-xs);
-  overflow: hidden;
-  background: color-mix(in srgb, var(--brand) 12%, var(--surface));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.organize-match__card-poster img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.organize-match__card-ph {
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-.organize-match__card-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.organize-match__card-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-  line-height: 1.3;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.organize-match__card-sub {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.organize-match__hit-type {
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.organize-match__hit-type[data-type="tv"] {
-  background: color-mix(in srgb, #8b5cf6 15%, var(--surface));
-  color: #8b5cf6;
-}
-
-.organize-match__hit-type[data-type="movie"] {
-  background: color-mix(in srgb, var(--brand) 15%, var(--surface));
-  color: var(--brand);
-}
-
-.organize-match__card-id {
-  color: var(--text-muted);
-}
-
-.organize-match__empty {
-  grid-column: 1 / -1;
-  margin: 0;
-  padding: 24px 0;
-  text-align: center;
-  font-size: 12px;
   color: var(--text-muted);
 }
 

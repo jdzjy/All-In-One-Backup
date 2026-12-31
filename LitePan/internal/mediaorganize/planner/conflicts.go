@@ -5,7 +5,9 @@ import (
 	"sort"
 	"strings"
 
+	"litepan/internal/domain"
 	"litepan/internal/mediaorganize/moplan"
+	"litepan/internal/mediaorganize/rules"
 )
 
 func (p *Planner) detectSameWorkDirConflicts() {
@@ -21,6 +23,7 @@ func (p *Planner) detectSameWorkDirConflicts() {
 		dirRenames = append(dirRenames, a)
 	}
 
+	merged := map[string]*moplan.PlanAction{}
 	byTarget := map[string][]*moplan.PlanAction{}
 	for _, a := range dirRenames {
 		key := a.TargetParentID + "\x00" + a.TargetName
@@ -35,8 +38,8 @@ func (p *Planner) detectSameWorkDirConflicts() {
 		winningDirID := winning.SourceID
 		for _, losing := range conflicts[1:] {
 			losingDirID := losing.SourceID
-			losing.Status = "skipped"
-			losing.Error = fmt.Sprintf("作品已在「%s」整理，文件已自动并入", winning.SourceName)
+			merged[losingDirID] = winning
+			losing.MarkSkipped(moplan.SkipNormal, fmt.Sprintf("作品已在「%s」整理，文件已自动并入", winning.SourceName))
 			for i := range p.actions {
 				fa := &p.actions[i]
 				if fa == losing || fa == winning {
@@ -57,17 +60,15 @@ func (p *Planner) detectSameWorkDirConflicts() {
 				}
 				fa.Reason += fmt.Sprintf("（从「%s」合并到「%s」）", losing.SourceName, winning.TargetName)
 			}
-			p.skippedItems = append(p.skippedItems, map[string]any{
-				"file_id":   losingDirID,
-				"file_name": losing.SourceName,
-				"reason":    fmt.Sprintf("已合并到「%s」（同一部作品，文件已自动并入，空目录将清理）", winning.TargetName),
-			})
+			p.skip(domain.FileItem{ID: losingDirID, Name: losing.SourceName}, losing.SkipKind,
+				fmt.Sprintf("已合并到「%s」（同一部作品，文件已自动并入，空目录将清理）", winning.TargetName))
 			p.log(fmt.Sprintf("[计划] 同作品合并：「%s」内文件自动并入「%s」（目标「%s」）",
 				losing.SourceName, winning.SourceName, winning.TargetName))
 		}
 	}
 
 	if p.actionType != "move" {
+		p.planCrossDirFiles(merged)
 		return
 	}
 
@@ -99,8 +100,7 @@ func (p *Planner) detectSameWorkDirConflicts() {
 		winningSourceID := strMeta(aMetadata(winning, "source_dir_id"), winning.SourceID)
 		for _, losing := range conflicts[1:] {
 			losingSourceID := strMeta(aMetadata(losing, "source_dir_id"), losing.SourceID)
-			losing.Status = "skipped"
-			losing.Error = fmt.Sprintf("已并入「%s」", winning.TargetName)
+			losing.MarkSkipped(moplan.SkipNormal, fmt.Sprintf("已并入「%s」", winning.TargetName))
 			if losingSourceID == "" || losingSourceID == winningSourceID {
 				continue
 			}
@@ -118,11 +118,8 @@ func (p *Planner) detectSameWorkDirConflicts() {
 				}
 				fa.Reason += fmt.Sprintf("（合并到「%s」）", winning.TargetName)
 			}
-			p.skippedItems = append(p.skippedItems, map[string]any{
-				"file_id":   losingSourceID,
-				"file_name": p.scannedDirNames[losingSourceID],
-				"reason":    fmt.Sprintf("已合并到「%s」；源目录内文件将自动搬入该目录", winning.TargetName),
-			})
+			p.skip(domain.FileItem{ID: losingSourceID, Name: p.scannedDirNames[losingSourceID]}, losing.SkipKind,
+				fmt.Sprintf("已合并到「%s」；源目录内文件将自动搬入该目录", winning.TargetName))
 		}
 	}
 }
@@ -221,12 +218,12 @@ func (p *Planner) detectTargetNameConflicts() {
 		}
 		for _, conflict := range moplan.TargetNameConflicts(items, actions, p.overwriteExisting) {
 			action := conflict.Action
-			if conflict.SkipReason == "" {
+			if conflict.SkipKind == "" {
 				continue
 			}
-			action.Status = "skipped"
-			action.Error = conflict.SkipReason
-			p.addTargetConflictSkip(action, action.Error)
+			action.MarkSkipped(conflict.SkipKind, conflict.SkipReason)
+			p.skip(domain.FileItem{ID: action.SourceID, Name: action.SourceName}, action.SkipKind, action.Error)
+			p.log(fmt.Sprintf("[计划] 跳过 %s: %s", action.SourceName, action.Error))
 		}
 	}
 }
@@ -265,15 +262,6 @@ func (p *Planner) resolveExistingTargetParent(parentRef string) string {
 	return ""
 }
 
-func (p *Planner) addTargetConflictSkip(action *moplan.PlanAction, reason string) {
-	p.skippedItems = append(p.skippedItems, map[string]any{
-		"file_id":   action.SourceID,
-		"file_name": action.SourceName,
-		"reason":    reason,
-	})
-	p.log(fmt.Sprintf("[计划] 跳过 %s: %s", action.SourceName, reason))
-}
-
 func ensurePlanMeta(meta map[string]any) map[string]any {
 	if meta == nil {
 		return map[string]any{}
@@ -299,84 +287,57 @@ func (p *Planner) tryWholeDirMoveOptimization() {
 	if p.actionType != "move" {
 		return
 	}
-	for i := range p.actions {
-		a := &p.actions[i]
+	// 同一源目录中有多个目标或跳过项时，只允许逐文件搬运。
+	workSources := map[string]string{}
+	seasonParents := map[string]string{}
+	for _, a := range p.actions {
 		if a.Kind != moplan.ActionKindEnsureDir {
 			continue
 		}
-		if isWork, _ := a.Metadata["is_work_dir"].(bool); !isWork {
-			continue
+		if work, _ := a.Metadata["is_work_dir"].(bool); work {
+			workSources["ref:"+a.ID] = strMeta(a.Metadata["source_dir_id"], "")
 		}
-		sdid := strMeta(aMetadata(a, "source_dir_id"), "")
-		if sdid == "" || sdid == p.parentID {
-			continue
-		}
-		hasRelocates := false
-		for _, fa := range p.actions {
-			if fa.Kind == moplan.ActionKindRelocate && fa.SourceParentID == sdid {
-				hasRelocates = true
-				break
-			}
-		}
-		if hasRelocates {
-			p.upgradeToWholeMove(a, sdid)
+		if season, _ := a.Metadata["is_season_dir"].(bool); season {
+			seasonParents["ref:"+a.ID] = a.TargetParentID
 		}
 	}
-
-	seasonDirActions := make([]*moplan.PlanAction, 0)
+	targets := map[string]string{}
+	sources := map[string]string{}
+	for _, a := range p.actions {
+		if a.Kind != moplan.ActionKindRelocate {
+			continue
+		}
+		src, dst := a.SourceParentID, a.TargetParentID
+		// 剧集散放在作品根目录时，季目录属于同一作品，不能把作品根搬成季目录。
+		if work := seasonParents[dst]; work != "" && workSources[work] == src {
+			dst = work
+		}
+		if prev, ok := targets[src]; a.Status == "skipped" || (ok && prev != dst) {
+			targets[src] = ""
+		} else {
+			targets[src] = dst
+		}
+		if prev, ok := sources[dst]; ok && prev != src {
+			sources[dst] = ""
+		} else {
+			sources[dst] = src
+		}
+	}
 	for i := range p.actions {
 		a := &p.actions[i]
-		if a.Kind != moplan.ActionKindEnsureDir {
+		if a.Kind != moplan.ActionKindEnsureDir || a.Status == "skipped" {
 			continue
 		}
-		if isSeason, _ := a.Metadata["is_season_dir"].(bool); !isSeason {
-			continue
+		ref := "ref:" + a.ID
+		var src string
+		if work, _ := a.Metadata["is_work_dir"].(bool); work {
+			src = workSources[ref]
+		} else if season, _ := a.Metadata["is_season_dir"].(bool); season {
+			src = sources[ref]
 		}
-		seasonDirActions = append(seasonDirActions, a)
-	}
-	for _, sa := range seasonDirActions {
-		targetRef := "ref:" + sa.ID
-		sourceDirs := map[string]struct{}{}
-		allFromSource := make([]*moplan.PlanAction, 0)
-		for i := range p.actions {
-			fa := &p.actions[i]
-			if fa.Kind != moplan.ActionKindRelocate || fa.TargetParentID != targetRef {
-				continue
-			}
-			allFromSource = append(allFromSource, fa)
-			if fa.SourceParentID != "" {
-				sourceDirs[fa.SourceParentID] = struct{}{}
-			}
+		if src != "" && src != p.parentID && targets[src] == ref {
+			p.upgradeToWholeMove(a, src)
 		}
-		if len(allFromSource) == 0 || len(sourceDirs) != 1 {
-			continue
-		}
-		var sdid string
-		for id := range sourceDirs {
-			sdid = id
-		}
-		if sdid == "" || sdid == p.parentID {
-			continue
-		}
-		alreadyUsed := false
-		for i := range p.actions {
-			a := &p.actions[i]
-			if a.Kind == moplan.ActionKindMoveAndRenameDir && a.SourceID == sdid {
-				alreadyUsed = true
-				break
-			}
-		}
-		if alreadyUsed {
-			continue
-		}
-		allTargets := map[string]struct{}{}
-		for _, fa := range allFromSource {
-			allTargets[fa.TargetParentID] = struct{}{}
-		}
-		if len(allTargets) != 1 {
-			continue
-		}
-		p.upgradeToWholeMove(sa, sdid)
 	}
 }
 
@@ -562,4 +523,62 @@ func contains(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// 跨父目录不能按原地目录改名执行，沿用建目录和逐文件搬运，保留未纳入计划的内容。
+func (p *Planner) planCrossDirFiles(merged map[string]*moplan.PlanAction) {
+	targets := map[string]string{}
+	for i := range p.actions {
+		a := &p.actions[i]
+		if a.Kind != moplan.ActionKindRelocate || a.SourceParentID == a.TargetParentID || a.Status == "skipped" {
+			continue
+		}
+		label := a.Metadata["kind_label"]
+		if label != "dir_rename" && label != "season_dir_rename" {
+			continue
+		}
+		targets[a.SourceID] = a.ID
+		a.Kind = moplan.ActionKindEnsureDir
+		a.DependsOn = nil
+		a.Reason = "确保目录存在: " + a.TargetName
+	}
+	targetDir := func(dir string) string {
+		if id := targets[dir]; id != "" {
+			return id
+		}
+		// 季目录已是标准名时没有改名动作，合并作品仍要保留这一层。
+		winner := merged[p.scannedDirParents[dir]]
+		name := p.scannedDirNames[dir]
+		if winner == nil || !rules.IsSeasonDirName(name) {
+			return ""
+		}
+		id := strings.TrimPrefix(p.ensureDirAction(winner.SourceID, name), "ref:")
+		targets[dir] = id
+		return id
+	}
+	for i, a := range p.actions {
+		if a.Kind != moplan.ActionKindRelocate || a.Status == "skipped" || a.TargetParentID != a.SourceParentID {
+			continue
+		}
+		if id := targetDir(a.SourceParentID); id != "" {
+			p.actions[i].TargetParentID = "ref:" + id
+			p.actions[i].DependsOn = append(p.actions[i].DependsOn, id)
+		}
+	}
+	for _, f := range p.namedFiles {
+		a := f.action
+		if id := targetDir(a.SourceParentID); id != "" {
+			a.TargetParentID = "ref:" + id
+			a.DependsOn = []string{id}
+		} else if winner := merged[a.SourceParentID]; winner != nil {
+			a.TargetParentID = winner.SourceID
+			a.DependsOn = []string{winner.ID}
+		} else {
+			p.skip(f.entry.item, moplan.SkipNormal, f.reason)
+			continue
+		}
+		a.ID, a.TargetName = p.nextID(), a.SourceName
+		p.add(a)
+		p.planMetaFollowers(f.entry, a.ID)
+	}
 }

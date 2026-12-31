@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -722,7 +723,7 @@ func TestEnhancedScanPersistsResolvedMappingsBeforeFatalError(t *testing.T) {
 	}
 	files := file.NewService(driverexec.New(enhancedTestProvider{drv: drv}, nil), nil, nil, nil, nil, nil)
 	cache := newMemDirCache()
-	_, _, err := resolveDirPaths(context.Background(), ScanDeps{Files: files, DirCache: cache}, 1, "lib", describeEnhancedDirs(drv.entries))
+	_, _, err := resolveDirPaths(context.Background(), ScanDeps{Files: files, DirCache: cache}, 1, "lib", describeEnhancedDirs(drv.entries), nil)
 	if err == nil {
 		t.Fatal("非目录不存在错误应中断本次扫描")
 	}
@@ -810,4 +811,81 @@ func TestEnhancedScanKeepsRealDirLayers(t *testing.T) {
 	if _, err := os.Stat(want); err != nil {
 		t.Fatalf("应生成 任务/电影/2024/影片.strm：%v", err)
 	}
+}
+
+func TestEnhancedMissingDirectoryProtection(t *testing.T) {
+	drv := &enhancedTestDriver{dirPaths: map[string]string{}}
+	for i := 0; i < 41; i++ {
+		id := fmt.Sprintf("d%d", i)
+		drv.dirPaths[id] = "/库/电影/" + id
+		drv.entries = append(drv.entries, driver.FullListEntry{FileID: "f" + id, ParentID: id, Name: "电影.mkv", Size: 1024})
+	}
+	files := file.NewService(driverexec.New(enhancedTestProvider{drv: drv}, nil), nil, nil, nil, nil, nil)
+	task := &domain.StrmTask{ID: 1, AccountID: 1, ParentID: "lib", Recursive: true, Path: "/库", ScanMode: domain.StrmScanModeIncrementalUpdate, Extensions: "mkv", OutputFolder: "任务"}
+	deps := ScanDeps{Files: files, DirCache: newMemDirCache(), StrmDir: t.TempDir(), Token: scannerTestToken, Settings: ScanSettings{Tool115TreeEnabled: true}}
+	if result, err := ScanTask(t.Context(), task, deps, domain.StrmRunModeAuto); err != nil || result.GeneratedCount != 41 {
+		t.Fatalf("生成失败 %+v %v", result, err)
+	}
+	drv.entries = drv.entries[20:]
+	result, err := ScanTask(t.Context(), task, deps, domain.StrmRunModeAuto)
+	if err != nil || !result.Protected || !strings.Contains(result.ProtectReason, "20 个远端") {
+		t.Fatalf("未触发目录保护 %+v %v", result, err)
+	}
+}
+
+func TestCleanupCaseAliasKeepsSameFile(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "show")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old, next := filepath.Join(dir, "Movie.strm"), filepath.Join(dir, "movie.strm")
+	if err := os.WriteFile(old, []byte("media"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		plan, err := scanCleanup(t.Context(), root, "show", []cleanupScope{{recursive: true}}, map[string]struct{}{"show/movie.strm": {}}, nil, nil, func(string) bool { return true }, nil)
+		if err != nil || len(plan.stale) != want {
+			t.Fatalf("清理结果 %v %v", plan.stale, err)
+		}
+	}
+	if _, err := os.Stat(next); os.IsNotExist(err) {
+		if err := os.WriteFile(next, []byte("new"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check(1)
+		if err := os.Remove(next); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(old, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(0)
+}
+
+func TestEnhancedMetadataAncestors(t *testing.T) {
+	cache := newMemDirCache()
+	cache.m["season"] = "库/剧/第一季"
+	cache.ancestors["season"] = []string{"0", "lib", "show", "season"}
+	dirs := map[string]metadataDirectory{}
+	_, _, err := resolveDirPaths(t.Context(), ScanDeps{DirCache: cache}, 1, "lib", map[string]unresolvedEnhancedDir{"season": {}}, dirs)
+	if err != nil || dirs[dirKey([]string{"剧"})].parentID != "show" || len(dirs) != 3 {
+		t.Fatalf("祖先目录 %v, %v", dirs, err)
+	}
+}
+
+func (c *memDirCache) DeleteSubtrees(ctx context.Context, accountID int64, ids []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.m {
+		for _, id := range ids {
+			if id == k || slices.Contains(c.ancestors[k], id) {
+				delete(c.m, k)
+				break
+			}
+		}
+	}
+	return nil
 }

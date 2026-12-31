@@ -17,7 +17,7 @@ import (
 // ApplyBindingToPlan 用用户选择的 TMDB 影片替换当前计划中该组的旧动作，
 // 仅对这一组局部重规划，不影响计划里其他组。
 func (s *Service) ApplyBindingToPlan(ctx context.Context, taskID, groupUID, tmdbID, selectedMediaKind string) (*Plan, error) {
-	release, err := s.claimQuickPlanEdit(taskID)
+	release, err := s.claimPlanEdit(taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +38,6 @@ func (s *Service) ApplyBindingToPlan(ctx context.Context, taskID, groupUID, tmdb
 	if err != nil {
 		return nil, err
 	}
-	settingsDict := SettingsDict(s.settings)
 
 	_, actionMediaKind := collectBindingActionIndexes(plan, groupUID)
 	group := bindingFindManualMatchGroup(plan, groupUID, actionMediaKind)
@@ -64,7 +63,7 @@ func (s *Service) ApplyBindingToPlan(ctx context.Context, taskID, groupUID, tmdb
 		return nil, domain.Errorf(domain.CodeDriverError, "TMDB 影片信息解析失败")
 	}
 
-	replanned, err := s.replanMatchedGroup(ctx, taskID, task, cfg, settingsDict, group, raw)
+	replanned, err := s.replanMatchedGroup(ctx, taskID, task, cfg, group, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +79,6 @@ func (s *Service) replanMatchedGroup(
 	taskID string,
 	task *domain.MediaOrganizeTask,
 	cfg map[string]any,
-	settingsDict map[string]any,
 	group planner.ManualMatchGroup,
 	raw map[string]any,
 ) (*Plan, error) {
@@ -88,11 +86,11 @@ func (s *Service) replanMatchedGroup(
 	if accountID == 0 && task != nil {
 		accountID = task.AccountID
 	}
-	plannerSettings := EnrichPlannerSettings(s.settings, settingsDict)
+	plannerSettings := PlannerSettings(s.settings)
 	tmdbClient := tmdb.NewClient(tmdb.Options{
 		APIKey:        PlannerTMDBAPIKey(plannerSettings),
 		Language:      PlannerTMDBLanguage(plannerSettings),
-		ProxyURL:      tmdb.BuildProxyURL(TmdbProxyFromSettings(plannerSettings)),
+		ProxyFunc:     TMDBProxyFunc(s.settings),
 		APIBaseHost:   PlannerTMDBAPIHost(plannerSettings),
 		ImageBaseHost: PlannerTMDBImageHost(plannerSettings),
 	})
@@ -123,8 +121,15 @@ func (s *Service) configureManualMatchPlanner(p *planner.Planner) {
 
 func bindingFindManualMatchGroup(plan *Plan, groupUID, mediaKind string) planner.ManualMatchGroup {
 	group := planner.ManualMatchGroup{
-		GroupUID:  groupUID,
-		MediaKind: strings.TrimSpace(mediaKind),
+		GroupUID:     groupUID,
+		MediaKind:    strings.TrimSpace(mediaKind),
+		OtherTargets: make(map[[2]string]string),
+	}
+	for i := range plan.Actions {
+		a := &plan.Actions[i]
+		if a.Kind == moplan.ActionKindRelocate && a.Status != "skipped" && a.Metadata["kind_label"] == "dir_rename" && a.Metadata["group_uid"] != groupUID {
+			group.OtherTargets[[2]string{a.TargetParentID, a.TargetName}] = a.SourceID
+		}
 	}
 	if entry, ok := bindingFindDiagnosticEntry(plan, "needs_match", groupUID); ok {
 		return bindingFillManualMatchGroup(group, entry)
@@ -186,6 +191,11 @@ func bindingFillManualMatchGroup(group planner.ManualMatchGroup, entry map[strin
 	}
 	if group.Title == "" {
 		group.Title = strings.TrimSpace(fmt.Sprint(entry["title"]))
+	}
+	if value := entry["ancestors"]; value != nil && len(group.Ancestors) == 0 {
+		if data, err := json.Marshal(value); err == nil {
+			_ = json.Unmarshal(data, &group.Ancestors)
+		}
 	}
 	if len(group.SourceIDs) == 0 {
 		group.SourceIDs = bindingStringSlice(entry["source_ids"])
@@ -308,8 +318,7 @@ func bindingMergeDuplicateRenameWorkDirs(plan *Plan) {
 		if losingDirID == "" || winningDirID == "" || losingDirID == winningDirID {
 			continue
 		}
-		action.Status = "skipped"
-		action.Error = fmt.Sprintf("作品已在「%s」整理，文件已自动并入", winner.SourceName)
+		action.MarkSkipped(moplan.SkipNormal, fmt.Sprintf("作品已在「%s」整理，文件已自动并入", winner.SourceName))
 		cleanup := cleanupSpec{
 			sourceID:       losingDirID,
 			sourceName:     action.SourceName,
@@ -459,6 +468,12 @@ func bindingCollectRemovalIndexes(actions []moplan.PlanAction, indexes []int) ma
 	}
 	for _, idx := range indexes {
 		removeSet[idx] = struct{}{}
+	}
+	for idx := range removeSet {
+		a := actions[idx]
+		if bindingIsWorkDir(a.Metadata) && bindingHasExternalReference(actions, a.ID, removeSet) {
+			delete(removeSet, idx)
+		}
 	}
 	for changed := true; changed; {
 		changed = false

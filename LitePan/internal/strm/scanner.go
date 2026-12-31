@@ -317,17 +317,7 @@ func (f scanFinalizer) writeStrm(selected []mediaCandidate, owners scanOwnership
 			f.failures.Add(ScanFailureStrm, relSlash, err.Error())
 			continue
 		}
-		switch action {
-		case strmFileCreate:
-			result.GeneratedCount++
-			result.StrmGeneratedCount++
-		case strmFileUpdate:
-			result.UpdatedCount++
-			if plan.action == strmFileUpdate || plan.moveLegacy {
-				result.StrmUpdatedCount++
-			}
-		}
-
+		result.countStrmWrite(plan, action)
 	}
 	return result, seen
 }
@@ -727,7 +717,7 @@ func walkBaseBranchEntry(
 ) ([]scanScope, map[string]struct{}, error) {
 	state := harvest.state
 	relDirs := append([]string{}, scope.relDirs...)
-	reportScanProgress(deps.OnProgress, ScanPhaseScan, 0, 0, dirProgressLabel(relDirs))
+	reportScanProgress(deps.OnProgress, 0, 0, relDirs)
 	items, skip, err := listDirWithNotFoundRetry(ctx, task, deps, scope.parentID, relDirs)
 	if err != nil {
 		return nil, nil, err
@@ -781,9 +771,7 @@ func walkBaseBranchEntry(
 		classified := rules.classify(item.ID, name, item.Size, relDirs)
 		if classified.hasMedia {
 			harvest.candidates = append(harvest.candidates, classified.media)
-			if deps.OnProgress != nil {
-				reportScanProgress(deps.OnProgress, ScanPhaseScan, 0, 1, dirProgressLabel(relDirs))
-			}
+			reportScanProgress(deps.OnProgress, 0, 1, relDirs)
 			localHasMedia = true
 			continue
 		}
@@ -798,9 +786,7 @@ func walkBaseBranchEntry(
 	if len(dirMeta) > 0 {
 		harvest.metadataItems = append(harvest.metadataItems, dirMeta...)
 	}
-	if deps.OnProgress != nil {
-		reportScanProgress(deps.OnProgress, ScanPhaseScan, 1, 0, dirProgressLabel(relDirs))
-	}
+	reportScanProgress(deps.OnProgress, 1, 0, relDirs)
 	return childScopes, remoteChildNames, nil
 }
 
@@ -833,7 +819,7 @@ func walkScope(
 		}
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		reportScanProgress(deps.OnProgress, ScanPhaseScan, 0, 0, dirProgressLabel(n.relDirs))
+		reportScanProgress(deps.OnProgress, 0, 0, n.relDirs)
 		items, skip, err := listDirWithNotFoundRetry(ctx, task, deps, n.parentID, n.relDirs)
 		if err != nil {
 			return err
@@ -881,9 +867,7 @@ func walkScope(
 					series = episodeNamePattern.MatchString(name)
 				}
 				harvest.candidates = append(harvest.candidates, classified.media)
-				if deps.OnProgress != nil {
-					reportScanProgress(deps.OnProgress, ScanPhaseScan, 0, 1, dirProgressLabel(n.relDirs))
-				}
+				reportScanProgress(deps.OnProgress, 0, 1, n.relDirs)
 				localHasMedia = true
 				continue
 			}
@@ -905,9 +889,7 @@ func walkScope(
 		if len(dirMeta) > 0 {
 			harvest.metadataItems = append(harvest.metadataItems, dirMeta...)
 		}
-		if deps.OnProgress != nil {
-			reportScanProgress(deps.OnProgress, ScanPhaseScan, 1, 0, dirProgressLabel(n.relDirs))
-		}
+		reportScanProgress(deps.OnProgress, 1, 0, n.relDirs)
 	}
 	return nil
 }

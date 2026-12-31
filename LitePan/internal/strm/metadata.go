@@ -70,7 +70,7 @@ func (m *metadataSyncer) syncFiles(ctx context.Context, accountID int64, root st
 		return 0, nil
 	}
 	total := len(pending)
-	reportMetadataProgress(m.onProgress, 0, total, "")
+	reportMetadataActionProgress(m.onProgress, ScanPhaseMetadata, 0, total, "")
 	client := m.client
 	if client == nil {
 		client = &http.Client{Timeout: metadataClientTimeout}
@@ -85,7 +85,7 @@ func (m *metadataSyncer) syncFiles(ctx context.Context, accountID int64, root st
 			created++
 		}
 		done++
-		reportMetadataProgress(m.onProgress, done, total, metadataProgressLabel(item.relPath))
+		reportMetadataActionProgress(m.onProgress, ScanPhaseMetadata, done, total, metadataProgressLabel(item.relPath))
 		stateMu.Unlock()
 	}
 	createdCount := func() int64 {
@@ -239,7 +239,7 @@ func migrateLegacyMetadata(root string, item metadataItem, record scanChangeReco
 
 func writeMetadataFile(root, relPath string, body []byte) (bool, error) {
 	dest := filepath.Join(root, relPath)
-	if _, err := os.Stat(dest); err == nil {
+	if info, err := os.Lstat(dest); err == nil && (!info.Mode().IsRegular() || info.Size() != 0) {
 		return false, nil
 	}
 	dir := filepath.Dir(dest)
@@ -258,6 +258,10 @@ func writeMetadataFile(root, relPath string, body []byte) (bool, error) {
 	}
 	if err := tmp.Close(); err != nil {
 		return false, err
+	}
+	if info, err := os.Lstat(dest); err == nil && info.Mode().IsRegular() && info.Size() == 0 && len(body) > 0 {
+		err = os.Rename(tmpPath, dest)
+		return err == nil, err
 	}
 	return publishMetadata(tmpPath, dest, os.Link)
 }

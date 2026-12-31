@@ -5,14 +5,14 @@ import FolderPickerModal from "@/components/file/FolderPickerModal.vue";
 import type { Account } from "@/api/types";
 import { getApiErrorMessage } from "@/api/client";
 import { useAccountsStore } from "@/stores/accounts";
-import { pluginsApi, type InstalledPlugin, type PluginTool } from "@/api/plugins";
+import { pluginsApi, type FileActionSelection, type InstalledPlugin } from "@/api/plugins";
 import { confirm } from "@/composables/useConfirm";
 import { toast } from "@/composables/useToast";
 
 const props = defineProps<{
   open: boolean;
   plugin: InstalledPlugin | null;
-  tool: PluginTool | null;
+  selection?: FileActionSelection;
 }>();
 const emit = defineEmits<{ close: []; ready: [] }>();
 
@@ -53,11 +53,8 @@ const frameSrc = computed(() => {
   const plugin = props.plugin;
   if (!token.value || !plugin?.id || !plugin.ui) return "";
   const path = plugin.ui.split("/").map(encodeURIComponent).join("/");
-  const query = new URLSearchParams({
-    theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
-    skin: document.documentElement.dataset.skin === "brutal" ? "brutal" : "default",
-  });
-  return `/api/admin/plugins/${encodeURIComponent(plugin.id)}/ui-assets/${path}?${query.toString()}`;
+  const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  return `/api/admin/plugins/${encodeURIComponent(plugin.id)}/ui-assets/${path}?theme=${theme}`;
 });
 
 async function prepareSession() {
@@ -198,16 +195,40 @@ async function handleConfirmRequest(message: Record<string, unknown>) {
 async function handleContextRequest(message: Record<string, unknown>) {
   const id = message.id;
   try {
-    await accountsStore.loadAccounts();
-    const virtualAccounts = accountsStore.accounts.filter((account) => account.driver_type === "virtual");
-    reply(id, true, {
-      virtual_media: {
+    const context: Record<string, unknown> = {};
+    if (props.selection) {
+      context.selection = props.selection;
+    } else {
+      await accountsStore.loadAccounts();
+      const virtualAccounts = accountsStore.accounts.filter((account) => account.driver_type === "virtual");
+      context.virtual_media = {
         active_accounts: virtualAccounts.filter((account) => account.is_active).length,
         total_accounts: virtualAccounts.length,
-      },
-    });
+      };
+    }
+    if (props.plugin?.supports_global_proxy && props.plugin.id) {
+      try {
+        context.plugin_proxy = await pluginsApi.getGlobalProxy(props.plugin.id);
+      } catch {
+        // 代理状态读取失败不应阻塞插件本身打开；插件界面会隐藏代理开关。
+      }
+    }
+    reply(id, true, context);
   } catch (error) {
     reply(id, false, undefined, error instanceof Error ? error.message : "读取插件上下文失败");
+  }
+}
+
+async function handleSetPluginProxyRequest(message: Record<string, unknown>) {
+  const id = message.id;
+  try {
+    if (!props.plugin?.id) throw new Error("插件尚未就绪");
+    if (!props.plugin.supports_global_proxy) throw new Error("该插件不支持使用全局代理");
+    if (typeof message.enabled !== "boolean") throw new Error("缺少 enabled");
+    const state = await pluginsApi.setGlobalProxy(props.plugin.id, message.enabled);
+    reply(id, true, state);
+  } catch (error) {
+    reply(id, false, undefined, error instanceof Error ? error.message : "修改插件代理失败");
   }
 }
 
@@ -227,6 +248,9 @@ function onWindowMessage(event: MessageEvent) {
       break;
     case "litepan:context":
       void handleContextRequest(message);
+      break;
+    case "litepan:set-plugin-proxy":
+      void handleSetPluginProxyRequest(message);
       break;
     case "litepan:pick-file":
       void handlePickFileRequest(message);

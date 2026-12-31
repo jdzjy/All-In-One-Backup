@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"litepan/internal/domain"
+	"litepan/internal/mediaorganize/moplan"
 	"litepan/internal/mediaorganize/rules"
 )
 
@@ -52,7 +53,7 @@ func (p *Planner) planBatch(entries []batchEntry, label string) error {
 		return err
 	}
 	for _, ps := range pendingSkips {
-		p.skip(ps.item, ps.reason)
+		p.skip(ps.item, moplan.SkipAbnormal, ps.reason)
 	}
 	p.log(fmt.Sprintf("[计划] 分组为 %d 个作品", len(groups)))
 	for key, items := range groups {
@@ -71,6 +72,7 @@ func (p *Planner) planBatch(entries []batchEntry, label string) error {
 			"media_kind": key.mediaKind,
 			"dir_id":     key.dirID,
 			"dir_name":   key.dirName,
+			"ancestors":  groupAncestors(key.dirID, items),
 			"title":      key.title,
 			"count":      len(items),
 			"group_uid":  groupUIDOf(key),
@@ -506,4 +508,15 @@ func (p *Planner) computeAlignDefaults(groups map[groupKey][]batchEntry) map[gro
 		}
 	}
 	return out
+}
+
+func groupAncestors(dirID string, items []batchEntry) []rules.Ancestor {
+	for _, entry := range items {
+		for i, d := range entry.ancestors {
+			if d.ID == dirID {
+				return entry.ancestors[:i+1]
+			}
+		}
+	}
+	return nil
 }

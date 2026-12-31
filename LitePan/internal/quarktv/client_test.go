@@ -16,7 +16,7 @@ func TestPickStreamingCandidatePrefersDolbyOnlyWhenEnabled(t *testing.T) {
 		{Resolution: "dolby_vision", Accessable: 1, Format: "matroska,webm", URL: "https://example/dv"},
 	}
 
-	gotOff, ok := pickStreamingCandidate("fid", infos, StreamingPreference{
+	gotOff, ok := pickStreamingCandidate(infos, StreamingPreference{
 		PreferredResolution: domain.QuarkTVResolutionAuto,
 		AllowDolby:          false,
 	})
@@ -27,7 +27,7 @@ func TestPickStreamingCandidatePrefersDolbyOnlyWhenEnabled(t *testing.T) {
 		t.Fatalf("dolby 关闭时应选 4k，实际为 %q", gotOff.Resolution)
 	}
 
-	gotOn, ok := pickStreamingCandidate("fid", infos, StreamingPreference{
+	gotOn, ok := pickStreamingCandidate(infos, StreamingPreference{
 		PreferredResolution: domain.QuarkTVResolutionAuto,
 		AllowDolby:          true,
 	})
@@ -46,7 +46,7 @@ func TestPickStreamingCandidateRespectsResolutionCap(t *testing.T) {
 		{Resolution: "high", Accessable: 1, Format: "mp4", URL: "https://example/high"},
 	}
 
-	got, ok := pickStreamingCandidate("fid", infos, StreamingPreference{
+	got, ok := pickStreamingCandidate(infos, StreamingPreference{
 		PreferredResolution: domain.QuarkTVResolutionHigh,
 		AllowDolby:          false,
 	})
@@ -58,6 +58,16 @@ func TestPickStreamingCandidateRespectsResolutionCap(t *testing.T) {
 	}
 }
 
+func TestDolbyFallsBackToHighestAvailable(t *testing.T) {
+	got, ok := pickStreamingCandidate([]streamingVideoInfo{
+		{Resolution: "high", Accessable: 1, Format: "mp4", URL: "https://example/high"},
+		{Resolution: "4k", Accessable: 1, Format: "mp4", URL: "https://example/4k"},
+	}, StreamingPreference{PreferredResolution: domain.QuarkTVResolutionHigh, AllowDolby: true})
+	if !ok || got.Resolution != "4k" {
+		t.Fatalf("无杜比时应选最高可用画质，实际 %q", got.Resolution)
+	}
+}
+
 func TestPickStreamingCandidateTreats2KAsSuperBucket(t *testing.T) {
 	infos := []streamingVideoInfo{
 		{Resolution: "4k", Accessable: 1, Format: "mp4", URL: "https://example/4k"},
@@ -66,7 +76,7 @@ func TestPickStreamingCandidateTreats2KAsSuperBucket(t *testing.T) {
 		{Resolution: "high", Accessable: 1, Format: "mp4", URL: "https://example/high"},
 	}
 
-	got, ok := pickStreamingCandidate("fid", infos, StreamingPreference{
+	got, ok := pickStreamingCandidate(infos, StreamingPreference{
 		PreferredResolution: domain.QuarkTVResolutionSuper,
 		AllowDolby:          false,
 	})
@@ -84,7 +94,7 @@ func TestPickStreamingCandidateFallsBackFrom4KTo2K(t *testing.T) {
 		{Resolution: "super", Accessable: 1, Format: "mp4", URL: "https://example/super"},
 	}
 
-	got, ok := pickStreamingCandidate("fid", infos, StreamingPreference{
+	got, ok := pickStreamingCandidate(infos, StreamingPreference{
 		PreferredResolution: domain.QuarkTVResolution4K,
 		AllowDolby:          false,
 	})
@@ -109,7 +119,7 @@ func TestExchangeTokenReturnsBodyMessageOnHTTP400(t *testing.T) {
 	client := NewClient("device-id", "", "", tokenExpiresAt(3600))
 	client.http = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.String() != codeAPI+"/token" {
+			if req.URL.String() != "https://api.extscreen.com/quarkdrive/token" {
 				t.Fatalf("unexpected url: %s", req.URL.String())
 			}
 			return &http.Response{
@@ -170,7 +180,7 @@ func TestPickStreamingCandidateAllM3U8FallsBackToBest(t *testing.T) {
 		{Resolution: "high", Accessable: 1, Format: "m3u8", URL: "https://example/high.m3u8"},
 		{Resolution: "low", Accessable: 1, Format: "m3u8", URL: "https://example/low.m3u8"},
 	}
-	got, ok := pickStreamingCandidate("fid", infos, StreamingPreference{
+	got, ok := pickStreamingCandidate(infos, StreamingPreference{
 		PreferredResolution: domain.QuarkTVResolutionAuto,
 		AllowDolby:          false,
 	})
@@ -188,7 +198,7 @@ func TestPickStreamingCandidatePrefersMP4OverM3U8(t *testing.T) {
 		{Resolution: "super", Accessable: 1, Format: "mp4", URL: "https://example/super.mp4"},
 		{Resolution: "4k", Accessable: 1, Format: "mp4", URL: "https://example/4k.mp4"},
 	}
-	got, ok := pickStreamingCandidate("fid", infos, StreamingPreference{
+	got, ok := pickStreamingCandidate(infos, StreamingPreference{
 		PreferredResolution: domain.QuarkTVResolutionAuto,
 		AllowDolby:          false,
 	})

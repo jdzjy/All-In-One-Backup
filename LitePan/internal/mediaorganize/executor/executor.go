@@ -92,6 +92,9 @@ func (e *Executor) Apply() (map[string]any, error) {
 	}
 
 	for _, action := range ensureActions {
+		if action.Status == "skipped" {
+			continue
+		}
 		if err := e.checkStop(); err != nil {
 			return nil, err
 		}
@@ -118,6 +121,9 @@ func (e *Executor) Apply() (map[string]any, error) {
 		return nil, err
 	}
 	for _, action := range deleteActions {
+		if action.Status == "skipped" {
+			continue
+		}
 		if err := e.checkStop(); err != nil {
 			return nil, err
 		}
@@ -155,7 +161,7 @@ func (e *Executor) finishAction(action *moplan.PlanAction, err error, label stri
 	}
 }
 
-func (e *Executor) prescanConflicts(relocateActions []*moplan.PlanAction) (map[string][]moplan.TargetNameConflict, error) {
+func (e *Executor) prescanConflicts(relocateActions []*moplan.PlanAction) (map[*moplan.PlanAction]moplan.TargetNameConflict, error) {
 	targetsByDir := map[string][]*moplan.PlanAction{}
 	for _, action := range relocateActions {
 		targetParentID := e.resolveRef(action.TargetParentID)
@@ -166,7 +172,7 @@ func (e *Executor) prescanConflicts(relocateActions []*moplan.PlanAction) (map[s
 		}
 		targetsByDir[targetParentID] = append(targetsByDir[targetParentID], action)
 	}
-	overwrites := map[string][]moplan.TargetNameConflict{}
+	overwrites := map[*moplan.PlanAction]moplan.TargetNameConflict{}
 	for parentID, actions := range targetsByDir {
 		if err := e.checkStop(); err != nil {
 			return nil, err
@@ -178,29 +184,24 @@ func (e *Executor) prescanConflicts(relocateActions []*moplan.PlanAction) (map[s
 		}
 		for _, conflict := range moplan.TargetNameConflicts(items, actions, e.overwrite) {
 			action := conflict.Action
-			if conflict.SkipReason != "" {
-				action.Status = "skipped"
-				action.Error = conflict.SkipReason
+			if conflict.SkipKind != "" {
+				action.MarkSkipped(conflict.SkipKind, conflict.SkipReason)
 				action.ExecutedAt = nowStr()
 			} else {
-				overwrites[parentID] = append(overwrites[parentID], conflict)
+				overwrites[action] = conflict
 			}
 		}
 	}
 	return overwrites, nil
 }
 
-func (e *Executor) executeRelocates(relocateActions []*moplan.PlanAction, overwrites map[string][]moplan.TargetNameConflict) error {
+func (e *Executor) executeRelocates(relocateActions []*moplan.PlanAction, overwrites map[*moplan.PlanAction]moplan.TargetNameConflict) error {
 	plannedSources := make(map[string]struct{}, len(relocateActions))
 	for _, a := range relocateActions {
 		if a.SourceID != "" {
 			plannedSources[a.SourceID] = struct{}{}
 		}
 	}
-	if err := e.execOverwriteDeletions(plannedSources, overwrites); err != nil {
-		return err
-	}
-
 	var sameDir []*moplan.PlanAction
 	type movePair struct{ source, target string }
 	groups := map[movePair][]*moplan.PlanAction{}
@@ -226,6 +227,10 @@ func (e *Executor) executeRelocates(relocateActions []*moplan.PlanAction, overwr
 		if err := e.checkStop(); err != nil {
 			return err
 		}
+		e.execOverwriteDeletions(action.SourceParentID, []*moplan.PlanAction{action}, plannedSources, overwrites)
+		if action.Status == "failed" || action.Status == "skipped" {
+			continue
+		}
 		if err := e.execSameDirRename(action); err != nil {
 			e.finishAction(action, err, "rename")
 		}
@@ -234,6 +239,14 @@ func (e *Executor) executeRelocates(relocateActions []*moplan.PlanAction, overwr
 		}
 	}
 	for key, actions := range groups {
+		if err := e.checkStop(); err != nil {
+			return err
+		}
+		e.execOverwriteDeletions(key.target, actions, plannedSources, overwrites)
+		actions = slices.DeleteFunc(actions, func(a *moplan.PlanAction) bool { return a.Status == "skipped" || a.Status == "failed" })
+		if len(actions) == 0 {
+			continue
+		}
 		if err := e.execBatchMove(actions, key.source, key.target); err != nil {
 			return err
 		}
@@ -262,32 +275,37 @@ func (e *Executor) executeRelocates(relocateActions []*moplan.PlanAction, overwr
 
 const plannedSourceConflict = "目标同名项是本次整理的源文件"
 
-func (e *Executor) execOverwriteDeletions(plannedSources map[string]struct{}, overwrites map[string][]moplan.TargetNameConflict) error {
-	for parentID, targets := range overwrites {
-		if err := e.checkStop(); err != nil {
-			return err
-		}
-		targets = slices.DeleteFunc(targets, func(target moplan.TargetNameConflict) bool {
-			_, plannedSource := plannedSources[target.OverwriteID]
-			if plannedSource {
-				target.Action.Status = "skipped"
-				target.Action.Error = plannedSourceConflict
-				target.Action.ExecutedAt = nowStr()
-			}
-			return plannedSource
-		})
-		if len(targets) == 0 {
+// 只在准备执行本组动作时删除冲突目标，未开始的组不受停止或失败影响。
+func (e *Executor) execOverwriteDeletions(parentID string, actions []*moplan.PlanAction, plannedSources map[string]struct{}, overwrites map[*moplan.PlanAction]moplan.TargetNameConflict) {
+	var targets []moplan.TargetNameConflict
+	for _, a := range actions {
+		conflict, ok := overwrites[a]
+		if !ok {
 			continue
 		}
-		ids := e.verifyOverwriteTargets(parentID, targets)
-		if len(ids) != 0 {
-			if err := e.files.DeleteFiles(e.ctx, e.accountID, ids, parentID); err != nil {
-				e.log(fmt.Sprintf("[覆盖] 删除失败: %v", err))
+		if _, planned := plannedSources[conflict.OverwriteID]; planned {
+			a.MarkSkipped(moplan.SkipAbnormal, plannedSourceConflict)
+			a.ExecutedAt = nowStr()
+			continue
+		}
+		targets = append(targets, conflict)
+	}
+	if len(targets) == 0 {
+		return
+	}
+	ids := e.verifyOverwriteTargets(parentID, targets)
+	if len(ids) == 0 {
+		return
+	}
+	err := e.files.DeleteFiles(e.ctx, e.accountID, ids, parentID)
+	e.invalidateDirCache(parentID)
+	if err != nil {
+		for _, target := range targets {
+			if slices.Contains(ids, target.OverwriteID) {
+				e.finishAction(target.Action, fmt.Errorf("覆盖冲突文件失败: %w", err), "overwrite")
 			}
 		}
-		e.invalidateDirCache(parentID)
 	}
-	return nil
 }
 
 func (e *Executor) verifyOverwriteTargets(parentID string, targets []moplan.TargetNameConflict) []string {
@@ -336,8 +354,7 @@ func (e *Executor) verifyOverwriteTargets(parentID string, targets []moplan.Targ
 			}
 			ids = append(ids, current.ID)
 		case current.IsDir || (current.ID != "" && current.ID != action.SourceID):
-			action.Status = "skipped"
-			action.Error = "执行期间覆盖目标已变化"
+			action.MarkSkipped(moplan.SkipAbnormal, "执行期间覆盖目标已变化")
 			action.ExecutedAt = nowStr()
 		}
 	}
@@ -375,19 +392,17 @@ func (e *Executor) execDirectoryRename(action *moplan.PlanAction) error {
 		return fmt.Errorf("源目录不存在: %s", action.SourceID)
 	}
 	if current.Name == action.TargetName {
-		action.Status = "skipped"
-		action.Error = "已是目标名"
+		action.MarkSkipped(moplan.SkipNormal, "已是目标名")
 		return nil
 	}
 	if current.Name != action.SourceName {
 		return fmt.Errorf("源目录名称已变化，请重新生成计划: %s", current.Name)
 	}
 	if findItemByName(items, action.TargetName) != nil {
-		action.Status = "skipped"
-		action.Error = "目标已存在同名项目"
+		action.MarkSkipped(moplan.SkipAbnormal, "目标已存在同名项目")
 		return nil
 	}
-	if err := e.renameWithVerify(current.ID, action.TargetName, action.SourceParentID, current.Name); err != nil {
+	if err := e.renameWithVerify(current.ID, action.TargetName, action.SourceParentID, current.Name, true); err != nil {
 		return err
 	}
 	e.finishRename(action, current.ID)
@@ -404,15 +419,19 @@ func (e *Executor) execSameDirRename(action *moplan.PlanAction) error {
 		return nil
 	}
 	if current.Name == action.TargetName {
-		action.Status = "skipped"
-		action.Error = "已是目标名"
+		action.MarkSkipped(moplan.SkipNormal, "已是目标名")
 		action.ResolvedID = current.ID
+		action.ExecutedAt = nowStr()
+		return nil
+	}
+	if other := findItemByName(e.dirCache[action.SourceParentID], action.TargetName); other != nil && other.ID != current.ID {
+		action.MarkSkipped(moplan.SkipAbnormal, "执行期间目标已存在同名项目")
 		action.ExecutedAt = nowStr()
 		return nil
 	}
 	beforeName := current.Name
 	renameID := current.ID
-	if err := e.renameWithVerify(renameID, action.TargetName, action.SourceParentID, beforeName); err != nil {
+	if err := e.renameWithVerify(renameID, action.TargetName, action.SourceParentID, beforeName, false); err != nil {
 		return err
 	}
 	e.finishRename(action, renameID)
@@ -499,18 +518,15 @@ func (e *Executor) postMoveRename(action *moplan.PlanAction, targetParentID stri
 	}
 	if conflict := findItemByName(items, action.TargetName); conflict != nil && conflict.ID != current.ID {
 		_, plannedSource := plannedSources[conflict.ID]
-		var skipReason string
 		switch {
 		case conflict.IsDir:
-			skipReason = "执行期间目标已存在同名目录"
+			action.MarkSkipped(moplan.SkipAbnormal, "执行期间目标已存在同名目录")
 		case plannedSource:
-			skipReason = plannedSourceConflict
+			action.MarkSkipped(moplan.SkipAbnormal, plannedSourceConflict)
 		case !e.overwrite:
-			skipReason = "执行期间目标已存在同名"
+			action.MarkSkipped(moplan.SkipNormal, "执行期间目标已存在同名")
 		}
-		if skipReason != "" {
-			action.Status = "skipped"
-			action.Error = skipReason
+		if action.Status == "skipped" {
 			action.ExecutedAt = nowStr()
 			return nil
 		}
@@ -522,7 +538,7 @@ func (e *Executor) postMoveRename(action *moplan.PlanAction, targetParentID stri
 		}
 		e.invalidateDirCache(targetParentID)
 	}
-	if err := e.renameWithVerify(current.ID, action.TargetName, targetParentID, current.Name); err != nil {
+	if err := e.renameWithVerify(current.ID, action.TargetName, targetParentID, current.Name, false); err != nil {
 		return err
 	}
 	e.finishRename(action, current.ID)
@@ -595,7 +611,7 @@ func (e *Executor) execMoveAndRenameDir(action *moplan.PlanAction) error {
 		return nil
 	}
 
-	if !e.canWholeDirMove(sourceID, sourceLabel, promotedFromTVTree) {
+	if !e.canWholeDirMove(sourceID, sourceLabel, action.ID) {
 		folderID, err := e.ensureTargetFolder(targetParentID, targetName)
 		if err != nil {
 			return fmt.Errorf("创建目录失败: %w", err)
@@ -624,7 +640,7 @@ func (e *Executor) execMoveAndRenameDir(action *moplan.PlanAction) error {
 
 	finalID := renameID
 	if currentName != targetName {
-		if err := e.renameWithVerify(renameID, targetName, targetParentID, currentName); err != nil {
+		if err := e.renameWithVerify(renameID, targetName, targetParentID, currentName, true); err != nil {
 			return fmt.Errorf("改名失败: %w", err)
 		}
 		if renamed, findErr := e.findItemInDir(targetParentID, renameID, sourceLabel, targetName); findErr == nil && renamed != nil {
@@ -650,7 +666,7 @@ func (e *Executor) execMoveAndRenameDir(action *moplan.PlanAction) error {
 func (e *Executor) execDeleteEmptyDir(action *moplan.PlanAction) error {
 	dirID := action.SourceID
 	if dirID == "" {
-		action.Status = "skipped"
+		action.MarkSkipped(moplan.SkipAbnormal, "")
 		return nil
 	}
 	parentID := action.SourceParentID
@@ -660,7 +676,7 @@ func (e *Executor) execDeleteEmptyDir(action *moplan.PlanAction) error {
 	}
 	items, err := e.listDir(dirID, true)
 	if err != nil {
-		action.Status = "skipped"
+		action.MarkSkipped(moplan.SkipAbnormal, "")
 		return nil
 	}
 	if len(items) == 0 {
@@ -669,13 +685,12 @@ func (e *Executor) execDeleteEmptyDir(action *moplan.PlanAction) error {
 		e.invalidateDirCache(dirID)
 		items, err = e.listDir(dirID, true)
 		if err != nil {
-			action.Status = "skipped"
+			action.MarkSkipped(moplan.SkipAbnormal, "")
 			return nil
 		}
 	}
 	if len(items) > 0 {
-		action.Status = "skipped"
-		action.Error = fmt.Sprintf("目录非空（%d 项）", len(items))
+		action.MarkSkipped(moplan.SkipNormal, fmt.Sprintf("目录非空（%d 项）", len(items)))
 		e.log(fmt.Sprintf("[执行] 跳过删除 %s: 目录非空（%d 项）", action.SourceName, len(items)))
 		return nil
 	}

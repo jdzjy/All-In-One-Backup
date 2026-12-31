@@ -64,7 +64,7 @@ const restartTimedOut = ref(false);
 const hasPendingRestore = computed(() => restoreStatus.value.state === "waiting_restart");
 const statusTone = computed<"info" | "success" | "danger">(() => {
   if (restoreStatus.value.state === "restore_success") return "success";
-  if (restoreStatus.value.state === "restore_rollback") return "danger";
+  if (restoreStatus.value.state === "restore_rollback" || restoreStatus.value.state === "restore_rejected") return "danger";
   return "info";
 });
 
@@ -406,7 +406,7 @@ onActivated(() => {
       </div>
       <div class="restore-status__content">
         <strong>
-          {{ restoreStatus.state === "waiting_restart" ? "等待重启恢复" : restoreStatus.state === "restore_success" ? "恢复成功" : "恢复失败，已自动回滚" }}
+          {{ restoreStatus.state === "waiting_restart" ? "等待重启恢复" : restoreStatus.state === "restore_success" ? "恢复成功" : restoreStatus.state === "restore_rejected" ? "恢复预检失败" : "恢复失败，已自动回滚" }}
         </strong>
         <span>{{ restoreStatus.message }}</span>
       </div>
@@ -1183,9 +1183,4 @@ onActivated(() => {
   .backup-wizard__footer { flex-direction: column; }
   .backup-wizard__buttons { width: 100%; }
 }
-
-:global([data-skin="brutal"]) .backup-ledger,
-:global([data-skin="brutal"]) .restore-status,
-:global([data-skin="brutal"]) .selected-backup-file,
-:global([data-skin="brutal"]) .restore-option { border: var(--brutal-border-width, 2px) solid var(--text); border-radius: 0; box-shadow: var(--brutal-shadow, 3px 3px 0 var(--text)); }
 </style>

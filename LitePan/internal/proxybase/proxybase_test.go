@@ -2,13 +2,19 @@ package proxybase
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"litepan/internal/domain"
+	"litepan/internal/settings"
+	"litepan/internal/strm"
 )
 
 func TestCleanRequestPath(t *testing.T) {
@@ -199,5 +205,152 @@ func TestPublicBaseHandlesForwardedIPv6Host(t *testing.T) {
 	r.Header.Set("X-Forwarded-Host", "[2001:db8::1]")
 	if got, want := PublicBase(r, "8096"), "https://[2001:db8::1]:8096"; got != want {
 		t.Fatalf("PublicBase = %q，期望 %q", got, want)
+	}
+}
+
+type strmConfigRepo struct{ domain.ConfigRepository }
+
+func (strmConfigRepo) All(context.Context) (map[string]string, error) {
+	return map[string]string{settings.KeyStrmToken: "test-token", settings.KeyStrmSignatureEnabled: "true"}, nil
+}
+
+func TestSTRMSubpathOnlyForMediaSources(t *testing.T) {
+	for _, path := range []string{
+		strm.BuildPlayPath(7, "video", "影片 100%.mkv", "token", true, []byte("secret")),
+		strm.BuildPathPlayPath(7, "root", "dir/demo.mkv", "demo.mkv", "token", false, nil),
+	} {
+		if !HasLitePanSTRMPrefix("https://media.example/litepan"+path+"?a=1") || !HasLitePanSTRMPrefix("/litepan"+path) {
+			t.Fatal("未识别媒体库中的子路径链接")
+		}
+		if IsLitePanSTRMPath("/litepan"+path) || HasLitePanSTRMPrefix("https://media.example/watch?src="+path) {
+			t.Fatal("子路径不能扩展直访路由或匹配查询参数")
+		}
+	}
+}
+
+func TestResolveSTRMRequest(t *testing.T) {
+	cfg, err := settings.New(t.Context(), strmConfigRepo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := []byte("sample-secret")
+	svc := strm.NewService(strm.ServiceOptions{Settings: cfg, Secret: secret})
+	const name = "示例 100%.mkv"
+	byID := strm.BuildPlayPath(7, "video", name, "test-token", true, secret)
+	byPath := strm.BuildPathPlayPath(7, "root", "dir/"+name, name, "test-token", true, secret)
+	noSign, _, _ := strings.Cut(byPath, "/s/")
+	for _, tc := range []struct {
+		path   string
+		status int
+		calls  int
+	}{
+		{byID + "?x=1", 200, 0}, {byPath, 200, 1},
+		{strm.BuildPathPlayPath(7, "root", "dir/"+name, name, "other", true, secret), 403, 0},
+		{noSign, 403, 0}, {byPath + "x", 403, 0}, {strings.Replace(byPath, "%20", "+", 1), 403, 0},
+		{"/api/strm/play/bad", 404, 0},
+	} {
+		calls := 0
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", tc.path, nil)
+		ref, ok := ResolveSTRMRequest(w, req, svc, func(_ context.Context, id int64, root, relative string) (string, error) {
+			calls++
+			if id != 7 || root != "root" || relative != "dir/"+name {
+				t.Fatalf("路径信息错误: %d %s %s", id, root, relative)
+			}
+			return "video", nil
+		})
+		if w.Code != tc.status || ok != (tc.status == 200) || calls != tc.calls {
+			t.Fatalf("状态 %d，解析次数 %d，期望 %d/%d", w.Code, calls, tc.status, tc.calls)
+		}
+		if ok && (ref.AccountID != 7 || ref.FileID != "video" || ref.FileName != name) {
+			t.Fatal("播放文件信息错误")
+		}
+	}
+	w := httptest.NewRecorder()
+	if _, ok := ResolveSTRMRequest(w, httptest.NewRequest("GET", byPath, nil), svc, nil); ok || w.Code != 502 {
+		t.Fatal("缺少路径解析能力应报 502")
+	}
+}
+
+func TestPatchBaseHTMLPlayer(t *testing.T) {
+	for _, code := range []int{304, 403, 500} {
+		resp := &BufferedResponse{StatusCode: code, Header: http.Header{}, Body: []byte("original")}
+		PatchBaseHTMLPlayer(resp)
+		if string(resp.Body) != "original" || len(resp.Header) != 0 {
+			t.Fatal("非成功响应被改写")
+		}
+	}
+	resp := &BufferedResponse{StatusCode: http.StatusOK, Header: http.Header{"Content-Encoding": {"gzip"}}, Body: []byte(`a=mediaSource.IsRemote&&"DirectPlay"===playMethod?null:"anonymous";b=mediaSource.IsRemote && playMethod === "DirectPlay" ? null : "anonymous";`)}
+	PatchBaseHTMLPlayer(resp)
+	once := string(resp.Body)
+	PatchBaseHTMLPlayer(resp)
+	if string(resp.Body) != once || strings.Count(once, "HTMLMediaElement.prototype,'crossOrigin'") != 1 || !strings.HasSuffix(once, "a=null;b=null;") {
+		t.Fatal("播放器脚本替换或重复注入异常")
+	}
+	if resp.Header.Get("Content-Encoding") != "" || resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Content-Length") != strconv.Itoa(len(resp.Body)) {
+		t.Fatalf("响应头错误: %v", resp.Header)
+	}
+}
+
+func TestViewerIsolation(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/Videos/1/stream?MediaSourceId=1", nil)
+	r.Header.Set("X-Emby-Authorization", "MediaBrowser Client=\"LitePan\"")
+	if PlaybackViewer(r) != "" {
+		t.Fatal("客户端名称不是播放凭据")
+	}
+	r.Header.Set("X-Emby-Token", "viewer")
+	key := PlaybackViewer(r)
+	r.Header.Set("Range", "bytes=42-")
+	if key == "" || PlaybackViewer(r) != key {
+		t.Fatal("同一账号跳转进度应复用播放缓存")
+	}
+	r.Header.Set("X-Emby-Token", "other")
+	if PlaybackViewer(r) == key {
+		t.Fatal("不同账号不得复用缓存")
+	}
+}
+
+func TestPlaybackViewerCredentials(t *testing.T) {
+	key := func(query, header, value, cookie string) string {
+		r := httptest.NewRequest(http.MethodGet, "/?"+query, nil)
+		if header != "" {
+			r.Header.Set(header, value)
+		}
+		if cookie != "" {
+			r.Header.Set("Cookie", cookie)
+		}
+		return PlaybackViewer(r)
+	}
+	viewer := key("api_key=viewer", "", "", "")
+	other := key("api_key=other", "", "", "")
+	if viewer == "" || viewer == other {
+		t.Fatal("不同令牌必须独立")
+	}
+	for _, tc := range []struct{ query, header, value string }{
+		{"ApiKey=viewer", "X-Emby-Token", "viewer"},
+		{"access_token=viewer", "X-MediaBrowser-Token", "viewer"},
+		{"", "Authorization", `MediaBrowser Client="Web", DeviceId="abc", Token="viewer"`},
+		{"api_key=viewer", "X-Emby-Authorization", `MediaBrowser Token="viewer", Client="TV"`},
+	} {
+		if got := key(tc.query, tc.header, tc.value, ""); got != viewer {
+			t.Errorf("同一令牌经 %s 传递后缓存未命中", tc.header)
+		}
+	}
+	for _, tc := range []struct{ query, header, value string }{
+		{"api_key=viewer&api_key=other", "", ""},
+		{"api_key=viewer", "X-Emby-Token", "other"},
+		{"api_key=viewer", "Authorization", `MediaBrowser Token="other"`},
+		{"api_key=viewer", "X-Emby-Authorization", `MediaBrowser Token="viewer", Token="other"`},
+		{"api_key=viewer", "Authorization", "Bearer other"},
+	} {
+		if got := key(tc.query, tc.header, tc.value, ""); got == viewer || got == other {
+			t.Errorf("冲突凭据与单一令牌合并，来源 %s", tc.header)
+		}
+	}
+	for _, query := range []string{"", "api_key=viewer"} {
+		got := key(query, "", "", "sid=A")
+		if got == "" || got == viewer || got == key(query, "", "", "sid=B") {
+			t.Error("不同 Cookie 不应共用缓存")
+		}
 	}
 }

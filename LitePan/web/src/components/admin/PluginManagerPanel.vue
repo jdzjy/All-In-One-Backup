@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import AppButton from "@/components/base/AppButton.vue";
 import AppModal from "@/components/base/AppModal.vue";
+import BusySpinner from "@/components/base/BusySpinner.vue";
 import ModalCloseButton from "@/components/base/ModalCloseButton.vue";
 import ToolCard from "@/components/admin/ToolCard.vue";
 import PluginToolDialog from "@/components/admin/PluginToolDialog.vue";
@@ -15,19 +16,21 @@ import {
   type PluginStaged,
   type PluginTool,
 } from "@/api/plugins";
-import { confirm } from "@/composables/useConfirm";
+import { showConfirm } from "@/composables/useConfirm";
 import { toast } from "@/composables/useToast";
 
 const props = withDefaults(defineProps<{ searchQuery?: string; embedded?: boolean }>(), { searchQuery: "", embedded: false });
 const emit = defineEmits<{ count: [number]; "match-count": [number] }>();
 
-const loading = ref(false);
+const showLoading = ref(false);
 const loadError = ref("");
 const plugins = ref<InstalledPlugin[]>([]);
 const meta = ref<PluginListResponse | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const pendingInstall = ref<PluginStaged | null>(null);
-const inspecting = ref(false);
+const upgrading = computed(() => !!pendingInstall.value?.current_version);
+const inspectingFile = ref("");
+const uploadPercent = ref(0);
 const installing = ref(false);
 const togglingID = ref("");
 const uninstallingID = ref("");
@@ -71,7 +74,7 @@ function permissionLabel(scope: string) {
 }
 
 async function loadPlugins(showError = true) {
-  loading.value = true;
+  const timer = window.setTimeout(() => { showLoading.value = true; }, 150);
   loadError.value = "";
   try {
     const data = await pluginsApi.list();
@@ -82,11 +85,13 @@ async function loadPlugins(showError = true) {
     loadError.value = getApiErrorMessage(e, "加载插件失败");
     if (showError) toast.error(loadError.value);
   } finally {
-    loading.value = false;
+    window.clearTimeout(timer);
+    showLoading.value = false;
   }
 }
 
-onMounted(() => void loadPlugins(false));
+// 在同页内置工具的挂载请求前取列表，避免首屏排队。
+void loadPlugins(false);
 
 function choosePackage() {
   fileInput.value?.click();
@@ -101,13 +106,16 @@ async function handleFile(event: Event) {
     toast.error("请选择 .lpp 插件包");
     return;
   }
-  inspecting.value = true;
+  inspectingFile.value = file.name;
+  uploadPercent.value = 0;
   try {
-    pendingInstall.value = await pluginsApi.inspect(file);
+    pendingInstall.value = await pluginsApi.inspect(file, (percent) => {
+      uploadPercent.value = percent;
+    });
   } catch (e) {
     toast.error(getApiErrorMessage(e, "读取插件包失败"));
   } finally {
-    inspecting.value = false;
+    inspectingFile.value = "";
   }
 }
 
@@ -117,15 +125,16 @@ function cancelInstall() {
 }
 
 async function confirmInstall() {
-  if (!pendingInstall.value || installing.value) return;
+  const preview = pendingInstall.value;
+  if (!preview?.upload_id || preview.blocked_reason || installing.value) return;
   installing.value = true;
   try {
-    const installed = await pluginsApi.install(pendingInstall.value.upload_id);
+    const installed = await pluginsApi.install(preview.upload_id);
     pendingInstall.value = null;
-    toast.success(`已安装插件：${installed.name}`);
+    toast.success(`已${preview.current_version ? "升级" : "安装"}插件：${installed.name}`);
     await loadPlugins();
   } catch (e) {
-    toast.error(getApiErrorMessage(e, "安装插件失败"));
+    pendingInstall.value = { ...preview, blocked_reason: getApiErrorMessage(e, "安装插件失败") };
   } finally {
     installing.value = false;
   }
@@ -148,16 +157,17 @@ async function togglePlugin(plugin: InstalledPlugin) {
 
 async function uninstallPlugin(plugin: InstalledPlugin) {
   if (uninstallingID.value) return;
-  const ok = await confirm({
+  const result = await showConfirm({
     title: `卸载「${plugin.name}」？`,
-    message: "将删除它的本地文件，并收回它调用 LitePan 接口的权限。",
+    message: "将移除插件并收回它调用 LitePan 接口的权限。",
+    checkboxLabel: "同时删除插件配置及数据",
     confirmText: "卸载",
     danger: true,
-  }).catch(() => false);
-  if (!ok) return;
+  }).catch(() => null);
+  if (result?.action !== "confirm") return;
   uninstallingID.value = plugin.id;
   try {
-    await pluginsApi.uninstall(plugin.id);
+    await pluginsApi.uninstall(plugin.id, result.checked);
     if (activePlugin.value?.id === plugin.id) {
       toolDialogOpen.value = false;
       customUIDialogOpen.value = false;
@@ -166,6 +176,7 @@ async function uninstallPlugin(plugin: InstalledPlugin) {
     await loadPlugins();
   } catch (e) {
     toast.error(getApiErrorMessage(e, "卸载插件失败"));
+    await loadPlugins(false);
   } finally {
     uninstallingID.value = "";
   }
@@ -197,12 +208,15 @@ function closeCustomUI() {
       accept=".lpp"
       @change="handleFile"
     >
-    <p v-if="loading && !plugins.length" class="plugin-manager__state">正在读取插件…</p>
+    <p v-if="showLoading && !meta" class="plugin-manager__state" role="status">
+      <BusySpinner :size="20" color="var(--brand)" />
+      正在加载插件…
+    </p>
     <div v-else-if="loadError && !plugins.length" class="plugin-manager__state plugin-manager__state--error">
       {{ loadError }}
       <AppButton size="sm" variant="secondary" @click="loadPlugins()">重试</AppButton>
     </div>
-    <template v-else>
+    <template v-else-if="meta">
       <div v-if="!embedded && !filtered.length && searchQuery.trim()" class="plugin-manager__state">没有匹配的插件</div>
       <div v-else class="plugin-manager__grid">
         <ToolCard
@@ -213,7 +227,8 @@ function closeCustomUI() {
           :logo-text="plugin.name.slice(0, 1)"
           :logo-src="plugin.logo || ''"
           logo-fit="contain"
-          :tags="plugin.enabled ? [{ label: '插件' }] : [{ label: '已停用', variant: 'warn' }, { label: '插件' }]"
+          :tags="plugin.incompatible ? [{ label: '不兼容', variant: 'warn' }, { label: '插件' }] :
+            plugin.enabled ? [{ label: '插件' }] : [{ label: '已停用', variant: 'warn' }, { label: '插件' }]"
         >
           <template #name-after>
             <button
@@ -232,7 +247,7 @@ function closeCustomUI() {
               </svg>
             </button>
           </template>
-          <template #toggle>
+          <template v-if="!plugin.incompatible" #toggle>
             <button
               class="check-toggle"
               type="button"
@@ -254,8 +269,8 @@ function closeCustomUI() {
               </svg>
             </button>
           </template>
-          {{ plugin.description || "此插件未填写说明" }}
-          <template #actions>
+          {{ plugin.incompatible || plugin.description || "此插件未填写说明" }}
+          <template v-if="!plugin.incompatible" #actions>
             <AppButton
               v-for="tool in plugin.tools"
               :key="tool.id"
@@ -270,15 +285,30 @@ function closeCustomUI() {
           </template>
         </ToolCard>
         <button
-          v-if="!searchQuery.trim()"
+          v-if="inspectingFile || !searchQuery.trim()"
           class="plugin-add-card"
           type="button"
-          :disabled="inspecting"
+          :disabled="!!inspectingFile"
           @click="choosePackage"
         >
-          <span class="plugin-add-card__plus">＋</span>
-          <span class="plugin-add-card__label">{{ inspecting ? "正在读取…" : "安装插件" }}</span>
-          <span class="plugin-add-card__desc">通过 .lpp 安装；插件以独立子进程运行，仅能调用清单中声明的宿主 API 权限。</span>
+          <template v-if="inspectingFile">
+            <span class="plugin-add-card__status">
+              <span class="plugin-add-card__file" :title="inspectingFile">{{ inspectingFile }}</span>
+              <span>{{ uploadPercent < 100 ? `${uploadPercent}%` : "校验中…" }}</span>
+            </span>
+            <span class="plugin-add-card__progress" role="progressbar" aria-label="插件包上传进度" :aria-valuenow="uploadPercent">
+              <span class="plugin-add-card__fill" :style="{ width: uploadPercent + '%' }">
+                <span v-if="uploadPercent < 100" class="plugin-add-card__tip" aria-hidden="true">
+                  <i v-for="n in 6" :key="n" />
+                </span>
+              </span>
+            </span>
+          </template>
+          <template v-else>
+            <span class="plugin-add-card__plus">＋</span>
+            <span class="plugin-add-card__label">安装插件</span>
+            <span class="plugin-add-card__desc">通过 .lpp 安装；插件以独立子进程运行，仅能调用清单中声明的宿主 API 权限。</span>
+          </template>
         </button>
       </div>
     </template>
@@ -290,36 +320,44 @@ function closeCustomUI() {
     >
       <div v-if="pendingInstall" class="plugin-install-dialog">
           <ModalCloseButton class="plugin-install__close" :disabled="installing" @click="cancelInstall" />
-          <h2 class="plugin-install__heading">安装插件</h2>
+          <h2 class="plugin-install__heading">{{ pendingInstall.blocked_reason ? "插件提示" : upgrading ? "升级插件" : "安装插件" }}</h2>
           <div class="plugin-install__logo" :class="{ 'plugin-install__logo--image': pendingInstall.logo }" aria-hidden="true">
             <img v-if="pendingInstall.logo" :src="pendingInstall.logo" alt="">
             <template v-else>{{ pendingInstall.manifest.name.slice(0, 1) }}</template>
           </div>
           <h3 class="plugin-install__name">{{ pendingInstall.manifest.name }}</h3>
           <div class="plugin-install__byline">
-            {{ pendingInstall.manifest.author ? `${pendingInstall.manifest.author} · v${pendingInstall.manifest.version}` : `v${pendingInstall.manifest.version}` }}
+            <template v-if="pendingInstall.manifest.author">{{ pendingInstall.manifest.author }} · </template>
+            <template v-if="upgrading && !pendingInstall.blocked_reason">v{{ pendingInstall.current_version }} → </template>v{{ pendingInstall.manifest.version }}
           </div>
-          <p v-if="pendingInstall.manifest.description" class="plugin-install__desc">{{ pendingInstall.manifest.description }}</p>
-          <div class="plugin-install__permission-box">
-            <div class="plugin-install__permission-title">
-              将获得这些权限（{{ (pendingInstall.manifest.permissions || []).length }} 项）
+          <p v-if="pendingInstall.blocked_reason" class="plugin-install__desc">{{ pendingInstall.blocked_reason }}</p>
+          <template v-else>
+            <p v-if="upgrading" class="plugin-install__desc">升级将保留插件数据目录中的配置。</p>
+            <p v-else-if="pendingInstall.manifest.description" class="plugin-install__desc">{{ pendingInstall.manifest.description }}</p>
+            <div class="plugin-install__permission-box">
+              <div class="plugin-install__permission-title">
+                将获得这些权限（{{ (pendingInstall.manifest.permissions || []).length }} 项）
+              </div>
+              <ul class="plugin-install__permissions">
+                <li v-for="scope in pendingInstall.manifest.permissions || []" :key="scope">
+                  <svg class="plugin-install__check" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="m3.3 8.4 2.8 2.9 6.6-6.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>{{ permissionLabel(scope) }}</span>
+                  <span v-if="pendingInstall.added_permissions?.includes(scope)" class="plugin-install__added">新增</span>
+                </li>
+              </ul>
             </div>
-            <ul class="plugin-install__permissions">
-              <li v-for="scope in pendingInstall.manifest.permissions || []" :key="scope">
-                <svg class="plugin-install__check" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="m3.3 8.4 2.8 2.9 6.6-6.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span>{{ permissionLabel(scope) }}</span>
-              </li>
-            </ul>
-          </div>
-          <p class="plugin-install__warning">
-            <SvgIcon name="shield" :size="13" />
-            <span>插件以当前系统用户运行，token 只限制 API 调用，不是安全沙箱。请只安装你信任的插件包。</span>
-          </p>
+            <p class="plugin-install__warning">
+              <SvgIcon name="shield" :size="13" />
+              <span>插件以当前系统用户运行，token 只限制 API 调用，不是安全沙箱。请只安装你信任的插件包。</span>
+            </p>
+          </template>
           <div class="plugin-install__actions">
-            <AppButton type="button" variant="primary" block :disabled="installing" @click="confirmInstall">
-              {{ installing ? "安装中…" : "同意并安装" }}
+            <AppButton v-if="pendingInstall.blocked_reason" type="button" variant="primary" block @click="cancelInstall">知道了</AppButton>
+            <AppButton v-else type="button" variant="primary" block :disabled="installing" :aria-busy="installing" @click="confirmInstall">
+              <BusySpinner v-if="installing" variant="notch" :size="15" />
+              {{ upgrading ? (installing ? "升级中…" : "同意并升级") : (installing ? "安装中…" : "同意并安装") }}
             </AppButton>
           </div>
       </div>
@@ -334,7 +372,6 @@ function closeCustomUI() {
     <PluginUIDialog
       :open="customUIDialogOpen"
       :plugin="activePlugin"
-      :tool="activeTool"
       @close="closeCustomUI"
       @ready="openingPluginID = ''"
     />
@@ -396,7 +433,65 @@ function closeCustomUI() {
   border-color: var(--brand);
   color: var(--brand);
 }
-.plugin-add-card:disabled { cursor: wait; opacity: 0.7; }
+.plugin-add-card:disabled { cursor: wait; border-color: transparent; gap: 12px; }
+.plugin-add-card__status,
+.plugin-add-card__progress { width: min(100%, 264px); }
+.plugin-add-card__status {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--brand);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.plugin-add-card__file { overflow: hidden; text-overflow: ellipsis; color: var(--text-regular); font-weight: 500; }
+.plugin-add-card__progress {
+  --spark: color-mix(in srgb, var(--brand) 24%, #26c9ff);
+  height: 3px;
+  border-radius: 4px;
+  background: var(--border);
+}
+.plugin-add-card__fill {
+  position: relative;
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--brand), var(--spark));
+  transition: width 0.16s linear;
+}
+.plugin-add-card__tip {
+  position: absolute;
+  right: -2px;
+  top: -1px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--spark);
+  box-shadow: 0 0 8px 2px color-mix(in srgb, var(--spark) 45%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plugin-add-card__tip i {
+    position: absolute;
+    inset: 1px;
+    border-radius: inherit;
+    background: var(--spark);
+    animation: plugin-spark 1.2s ease-out infinite;
+  }
+  .plugin-add-card__tip i:nth-child(1) { --drift: -22px, -8px; }
+  .plugin-add-card__tip i:nth-child(2) { --drift: -12px, 10px; animation-delay: -0.2s; }
+  .plugin-add-card__tip i:nth-child(3) { --drift: 7px, -7px; animation-delay: -0.4s; }
+  .plugin-add-card__tip i:nth-child(4) { --drift: -28px, 6px; animation-delay: -0.6s; }
+  .plugin-add-card__tip i:nth-child(5) { --drift: -9px, -11px; animation-delay: -0.8s; }
+  .plugin-add-card__tip i:nth-child(6) { --drift: 5px, 8px; animation-delay: -1s; }
+  @keyframes plugin-spark {
+    from { opacity: 0.9; }
+    to { opacity: 0; transform: translate(var(--drift)) scale(0.35); }
+  }
+  .plugin-add-card__progress[aria-valuenow="100"] { animation: plugin-check 0.8s ease-in-out infinite alternate; }
+  @keyframes plugin-check { to { opacity: 0.5; } }
+}
 .plugin-add-card__plus { font-size: 28px; line-height: 1; }
 .plugin-add-card__label { font-weight: 600; }
 .plugin-add-card__desc {
@@ -455,6 +550,7 @@ function closeCustomUI() {
 .plugin-install__permission-title { margin: 0 0 8px; color: var(--text); font-size: 11.5px; font-weight: 650; line-height: 1.45; }
 .plugin-install__permissions { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .plugin-install__permissions li { display: flex; align-items: flex-start; gap: 8px; color: var(--text-regular); font-size: 12px; line-height: 1.55; }
+.plugin-install__added { flex: none; color: var(--brand); font-size: 11px; font-weight: 600; }
 .plugin-install__check { flex: none; width: 15px; height: 15px; margin-top: 1px; color: var(--brand); }
 .plugin-install__warning {
   display: flex;

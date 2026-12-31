@@ -1,26 +1,42 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import type { SearchParams } from '@/api';
 import type { HealthStatus } from '@/api';
 import type { FilterConfig } from '@/types';
 import { Button, Input, Icons } from '@/components/ui';
 import FilterIcon from '@/components/icons/FilterIcon.vue';
 
-const keyword = ref('');
-const loading = ref(false);
+const keyword = defineModel<string>('keyword', { required: true });
+const mediaFilterEnabled = defineModel<boolean>('mediaFilterEnabled', { required: true });
 const showAdvanced = ref(false);
+const advancedToggle = ref<HTMLButtonElement | null>(null);
+const advancedPanel = ref<HTMLElement | null>(null);
+const validity = defineModel<'all' | 'valid_or_unknown'>('validity', { required: true });
 const includeKeywords = ref('');
 const excludeKeywords = ref('');
 
 // 接收后端健康状态作为 props
 const props = defineProps<{
   backendHealth: HealthStatus | null;
+  loading: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'search', params: SearchParams): void;
-  (e: 'searchComplete'): void;
 }>();
+
+watch(showAdvanced, (open, _, onCleanup) => {
+  if (!open) return;
+
+  const closeOnOutsideClick = ({ target }: MouseEvent) => {
+    if (!(target instanceof Node)) return;
+    if (advancedToggle.value?.contains(target) || advancedPanel.value?.contains(target)) return;
+    showAdvanced.value = false;
+  };
+
+  document.addEventListener('click', closeOnOutsideClick, true);
+  onCleanup(() => document.removeEventListener('click', closeOnOutsideClick, true));
+});
 
 // 从配置中加载用户设置和后端默认配置
 const loadUserConfig = () => {
@@ -62,12 +78,11 @@ const loadUserConfig = () => {
   }
 };
 
-const handleSearch = () => {
-  if (!keyword.value.trim()) {
+const handleSearch = (event?: KeyboardEvent | MouseEvent) => {
+  if (event && 'repeat' in event && (event.repeat || event.isComposing)) return;
+  if (props.loading || !keyword.value.trim()) {
     return;
   }
-  
-  loading.value = true;
   
   // 加载配置（用户设置或后端默认缓存）
   const userConfig = loadUserConfig();
@@ -76,15 +91,9 @@ const handleSearch = () => {
   const hasChannels = userConfig.channels && userConfig.channels.length > 0;
   const hasPlugins = userConfig.plugins && userConfig.plugins.length > 0;
   
-  // 根据搜索逻辑决定第一次搜索的src参数：
-  // 1. 如果同时启用了tg和plugin，第一次只搜索tg
-  // 2. 如果只启用了tg，搜索tg
-  // 3. 如果只启用了plugin，搜索plugin
-  // 4. 如果都没有，使用all（兜底）
+  // 父组件优先请求 all，响应较慢时再请求 tg 预览。
   let src: 'all' | 'tg' | 'plugin' = 'all';
-  if (hasChannels && hasPlugins) {
-    src = 'tg';  // 同时启用，第一次只搜索tg（快速）
-  } else if (hasChannels && !hasPlugins) {
+  if (hasChannels && !hasPlugins) {
     src = 'tg';  // 只启用tg
   } else if (!hasChannels && hasPlugins) {
     src = 'plugin';  // 只启用plugin
@@ -93,7 +102,9 @@ const handleSearch = () => {
   const params: SearchParams = {
     kw: keyword.value,
     res: 'merge',
-    src: src
+    src: src,
+    validity: validity.value,
+    tags: true
   };
   
   // 添加用户配置的参数
@@ -124,12 +135,6 @@ const handleSearch = () => {
   }
   
   emit('search', params);
-  
-  // 2秒后重置loading状态
-  setTimeout(() => {
-    loading.value = false;
-    // 不再触发searchComplete事件
-  }, 2000);
 };
 </script>
 
@@ -142,12 +147,15 @@ const handleSearch = () => {
           <div class="relative w-full">
             <!-- 筛选按钮（最左侧） -->
             <button
+              ref="advancedToggle"
               type="button"
+              :aria-expanded="showAdvanced"
+              aria-controls="advanced-filters"
               @click="showAdvanced = !showAdvanced"
               :class="[
                 'advanced-toggle-left',
                 showAdvanced && 'active',
-                (includeKeywords.trim() || excludeKeywords.trim()) && 'has-filter'
+                (validity === 'all' || includeKeywords.trim() || excludeKeywords.trim()) && 'has-filter'
               ]"
               title="高级筛选"
             >
@@ -182,8 +190,24 @@ const handleSearch = () => {
       
       <!-- 高级选项面板 -->
       <Transition name="slide-down">
-        <div v-if="showAdvanced" class="advanced-panel">
+        <div v-if="showAdvanced" id="advanced-filters" ref="advancedPanel" class="advanced-panel">
           <div class="advanced-content">
+            <div class="filter-switches">
+              <label class="filter-switch label-text">
+                忽略失效
+                <input
+                  v-model="validity"
+                  type="checkbox"
+                  role="switch"
+                  true-value="valid_or_unknown"
+                  false-value="all"
+                />
+              </label>
+              <label class="filter-switch label-text">
+                媒体筛选
+                <input v-model="mediaFilterEnabled" type="checkbox" role="switch" />
+              </label>
+            </div>
             <!-- 包含关键词 -->
             <div class="filter-input-group">
               <label class="filter-label">
@@ -233,6 +257,9 @@ const handleSearch = () => {
                 </span>
               </div>
             </div>
+            <div v-if="$slots.actions" class="result-actions" @click="showAdvanced = false">
+              <slot name="actions" />
+            </div>
           </div>
         </div>
       </Transition>
@@ -242,9 +269,7 @@ const handleSearch = () => {
 
 <style scoped>
 .search-container {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
+  position: relative;
   width: 100%;
 }
 
@@ -297,6 +322,13 @@ const handleSearch = () => {
 
 /* 高级选项面板 */
 .advanced-panel {
+  position: absolute;
+  top: calc(100% + 0.75rem);
+  inset-inline: 0;
+  z-index: 20;
+  max-height: calc(100dvh - 10rem - var(--mobile-footer-height, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: hsl(var(--card));
   border: 1px solid hsl(var(--border));
   border-radius: 8px;
@@ -309,6 +341,51 @@ const handleSearch = () => {
   flex-direction: column;
   gap: 1rem;
 }
+
+.result-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.result-actions :slotted(button) {
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 14px;
+}
+.result-actions :slotted(button:hover) { background: hsl(var(--muted)); }
+
+.filter-switches {
+  display: flex;
+  gap: clamp(16px, 4vw, 32px);
+}
+
+.filter-switch {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: 8px;
+  cursor: pointer;
+}
+.filter-switch input {
+  appearance: none;
+  width: 36px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #94a3b8;
+  cursor: pointer;
+}
+.filter-switch input::before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+.filter-switch input:checked { background: hsl(var(--primary)); }
+.filter-switch input:checked::before { transform: translateX(16px); }
 
 /* 过滤模式选择 */
 .filter-mode {
@@ -417,6 +494,8 @@ const handleSearch = () => {
 .filter-tag {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0.25rem 0.75rem;
   border-radius: 6px;
   font-size: 0.8125rem;
@@ -439,7 +518,11 @@ const handleSearch = () => {
 /* 过渡动画 */
 .slide-down-enter-active,
 .slide-down-leave-active {
-  transition: all 0.3s ease;
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.slide-down-leave-active {
+  pointer-events: none;
 }
 
 .slide-down-enter-from {
@@ -454,7 +537,15 @@ const handleSearch = () => {
 
 /* 响应式 */
 @media (max-width: 768px) {
+  .search-container input[type="text"]:not(.filter-input) {
+    text-align: left;
+    font-size: 16px;
+    text-overflow: ellipsis;
+  }
+
   .advanced-panel {
+    /* 顶栏两侧分别为 40px 的 Logo 和 40px 的设置按钮，各留 10px 间距。 */
+    inset-inline: -50px;
     padding: 0.75rem;
   }
   
@@ -549,4 +640,4 @@ const handleSearch = () => {
     white-space: nowrap;
   }
 }
-</style> 
+</style>

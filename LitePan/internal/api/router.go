@@ -2,7 +2,9 @@ package api
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
 	"embed"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -142,6 +144,7 @@ type Handler struct {
 	localResources    *localresources.Service
 	plugins           *plugin.Service
 	hlsProxy          *hlsproxy.Service
+	downloadKey       []byte
 	dataDir           string
 	strmDir           string
 	onSettingsUpdated func(map[string]string)
@@ -201,6 +204,7 @@ func NewRouter(d Deps) http.Handler {
 	h.localResources = d.LocalResources
 	if len(d.Secret) > 0 {
 		h.hlsProxy = hlsproxy.New(d.Secret)
+		h.downloadKey = signDownload(d.Secret, "litepan/download/v1")
 	}
 	r := chi.NewRouter()
 	r.Use(chimw.RequestID)
@@ -211,6 +215,8 @@ func NewRouter(d Deps) http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/health", h.health)
+		r.Get("/d/{token}", h.downloadSignedFile)
+		r.Head("/d/{token}", h.downloadSignedFile)
 		if h.hlsProxy != nil {
 			r.Get("/hls", h.hlsProxy.ServeHTTP)
 			r.Head("/hls", h.hlsProxy.ServeHTTP)
@@ -249,6 +255,7 @@ func NewRouter(d Deps) http.Handler {
 				r.With(h.requireOpenScope("accounts.read")).Get("/accounts", h.openAccounts)
 				r.With(h.requireOpenScope("files.read")).Get("/files/list", h.openFileList)
 				r.With(h.requireOpenScope("files.read")).Get("/files/info", h.openFileInfo)
+				r.With(h.requireOpenScope("files.download-links")).Post("/files/download-links", h.openDownloadLink)
 				r.With(h.requireOpenScope("files.stream")).Get("/files/content", h.openFileContent)
 				r.With(h.requireOpenScope("files.upload")).Post("/files/upload", h.openFileUpload)
 				r.With(h.requireOpenScope("files.write")).Post("/files/create-folder", h.openFileCreateFolder)
@@ -282,9 +289,12 @@ func NewRouter(d Deps) http.Handler {
 			r.Route("/admin", func(r chi.Router) {
 				r.Route("/plugins", func(r chi.Router) {
 					r.Get("/", h.listPlugins)
+					r.Get("/{id}/logo", h.pluginLogo)
 					r.Post("/inspect", h.inspectPluginPackage)
 					r.Post("/install", h.installPlugin)
 					r.Post("/{id}/toggle", h.togglePlugin)
+					r.Get("/{id}/global-proxy", h.getPluginGlobalProxy)
+					r.Put("/{id}/global-proxy", h.setPluginGlobalProxy)
 					r.Delete("/{id}", h.uninstallPlugin)
 					r.Post("/{id}/tools/{tool}/run", h.runPluginTool)
 					r.Get("/{id}/ui-session", h.pluginUISession)
@@ -338,6 +348,7 @@ func NewRouter(d Deps) http.Handler {
 				r.Post("/accounts/{id}/refresh-profile", h.refreshAccountProfile)
 				r.Get("/settings", h.getSettings)
 				r.Put("/settings", h.updateSettings)
+				r.Post("/settings/proxy/test", h.testGlobalProxy)
 				r.Route("/api-keys", func(r chi.Router) {
 					r.Get("/", h.listApiKeys)
 					r.Post("/", h.createApiKey)
@@ -592,6 +603,14 @@ func davBypass(dav http.Handler, next http.Handler) http.Handler {
 func spaHandler(fsys fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(fsys))
 	index, _ := fs.ReadFile(fsys, "index.html")
+	// 内嵌文件没有修改时间，用内容校验固定路径的图标，交给 FileServer 处理 304。
+	icons, _ := fs.Glob(fsys, "logos/*.png")
+	iconETags := make(map[string]string, len(icons)+1)
+	for _, name := range append(icons, "favicon.ico") {
+		if data, err := fs.ReadFile(fsys, name); err == nil {
+			iconETags[name] = fmt.Sprintf(`"%x"`, sha256.Sum256(data))
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upath := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if upath == "" {
@@ -599,6 +618,9 @@ func spaHandler(fsys fs.FS) http.Handler {
 		}
 		if _, statErr := fs.Stat(fsys, upath); statErr == nil {
 			setStaticCacheHeader(w, upath)
+			if tag := iconETags[upath]; tag != "" {
+				w.Header().Set("ETag", tag)
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}
@@ -627,7 +649,7 @@ func serveCompressedAsset(w http.ResponseWriter, r *http.Request, fsys fs.FS, up
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	setStaticCacheHeader(w, upath)
 	w.Header().Set("Content-Type", staticContentType(upath))
 	w.Header().Set("Vary", "Accept-Encoding")
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {

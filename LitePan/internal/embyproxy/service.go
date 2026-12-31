@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"path"
 	"regexp"
@@ -39,14 +40,12 @@ const (
 type cachedMediaSource struct {
 	itemID   string
 	playURL  string
-	lastUsed time.Time
+	storedAt time.Time
 }
 
 var (
-	videoStreamPathRE    = regexp.MustCompile(`(?i)^(?:/?emby)?/?Videos/([^/]+)/(stream|original)(?:\.\w+)?$`)
-	playbackInfoPathRE   = regexp.MustCompile(`(?i)^(?:/?emby)?/?Items/([^/]+)/PlaybackInfo$`)
-	baseHTMLPlayerPathRE = regexp.MustCompile(`(?i)^(?:/?emby)?/?web/modules/htmlvideoplayer/basehtmlplayer\.js$`)
-	htmlCrossOriginRE    = regexp.MustCompile(`mediaSource\.IsRemote\s*&&\s*(?:"DirectPlay"\s*===\s*playMethod|playMethod\s*===\s*"DirectPlay")\s*\?\s*null\s*:\s*"anonymous"`)
+	videoStreamPathRE  = regexp.MustCompile(`(?i)^(?:/?emby)?/?Videos/([^/]+)/(stream|original)(?:\.\w+)?$`)
+	playbackInfoPathRE = regexp.MustCompile(`(?i)^(?:/?emby)?/?Items/([^/]+)/PlaybackInfo$`)
 )
 
 type Service struct {
@@ -57,7 +56,7 @@ type Service struct {
 	client   *http.Client
 
 	servePlayback func(http.ResponseWriter, *http.Request, playback.Request, playback.Intent) error
-	resolvePath   func(context.Context, int64, string, string) (string, error)
+	resolvePath   proxybase.PathResolver
 
 	mu       sync.Mutex
 	runtimes map[string]*runtime
@@ -77,7 +76,7 @@ type Options struct {
 	Playback    *playback.Service
 	Strm        *strm.Service
 	Log         *slog.Logger
-	ResolvePath func(context.Context, int64, string, string) (string, error)
+	ResolvePath proxybase.PathResolver
 }
 
 type Config struct {
@@ -142,6 +141,9 @@ func New(opts Options) *Service {
 		log = slog.Default()
 	}
 	client := httpx.NewClient(httpx.ClientOptions{DisableCompression: true})
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr.ResponseHeaderTimeout = httpx.DefaultTimeout
+	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -730,10 +732,6 @@ func (s *Service) resolveConfig(id string) (Config, error) {
 	return Config{}, domain.Errorf(domain.CodeValidation, "请先配置 Emby/Jellyfin")
 }
 
-func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
-	s.handleConfig("", w, r)
-}
-
 func (s *Service) handleConfig(configID string, w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.resolveConfig(configID)
 	if err != nil {
@@ -766,7 +764,7 @@ func (s *Service) handleWithConfig(cfg Config, w http.ResponseWriter, r *http.Re
 		s.modifyPlaybackInfo(w, r, cfg, fullPath)
 		return
 	}
-	if baseHTMLPlayerPathRE.MatchString(fullPath) && r.Method == http.MethodGet {
+	if proxybase.IsBaseHTMLPlayer(fullPath) && r.Method == http.MethodGet {
 		s.modifyBaseHTMLPlayer(w, r, cfg, fullPath)
 		return
 	}
@@ -802,58 +800,13 @@ func (s *Service) serveSTRM(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "STRM playback is unavailable", http.StatusNotImplemented)
 		return
 	}
-	ref, ok := proxybase.ParseLitePanSTRMReference(r.URL.EscapedPath())
+	ref, ok := proxybase.ResolveSTRMRequest(w, r, s.strm, s.resolvePath)
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
-	ok, err := s.strm.MatchToken(r.Context(), ref.Token)
-	if err != nil || !ok {
-		http.Error(w, "permission denied", http.StatusForbidden)
-		return
-	}
-	if s.strm.SignatureEnabled() {
-		if ref.Signature == "" {
-			http.Error(w, "permission denied", http.StatusForbidden)
-			return
-		}
-		unsignedPath := strings.TrimSuffix(r.URL.EscapedPath(), "/s/"+ref.Signature)
-		if !s.strm.VerifySignature(unsignedPath, ref.Signature) {
-			http.Error(w, "permission denied", http.StatusForbidden)
-			return
-		}
-	}
-	accountID, fileID, err := s.resolveSTRMReference(r.Context(), ref)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	if err := s.playbackServe(w, r, playback.Request{AccountID: accountID, FileID: fileID}, playback.Intent{FileName: ref.FileName}); err != nil {
+	if err := s.playbackServe(w, r, playback.Request{AccountID: ref.AccountID, FileID: ref.FileID}, playback.Intent{FileName: ref.FileName}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
-}
-
-func (s *Service) resolveSTRMReference(ctx context.Context, ref proxybase.STRMReference) (int64, string, error) {
-	if !ref.PathBased {
-		return ref.AccountID, ref.FileID, nil
-	}
-	if s.resolvePath == nil {
-		return 0, "", domain.Errf(domain.CodeNotImplement)
-	}
-	fileID, err := s.resolvePath(ctx, ref.AccountID, ref.RootID, ref.RelativePath)
-	if err != nil {
-		return 0, "", err
-	}
-	return ref.AccountID, fileID, nil
-}
-
-func (s *Service) resolveLitePanSTRM(ctx context.Context, value string) (int64, string, bool, error) {
-	ref, ok := proxybase.ParseLitePanSTRMReference(value)
-	if !ok {
-		return 0, "", false, nil
-	}
-	accountID, fileID, err := s.resolveSTRMReference(ctx, ref)
-	return accountID, fileID, true, err
 }
 
 func (s *Service) playbackServe(w http.ResponseWriter, r *http.Request, req playback.Request, intent playback.Intent) error {
@@ -864,7 +817,7 @@ func (s *Service) playbackServe(w http.ResponseWriter, r *http.Request, req play
 }
 
 func (s *Service) serveLitePanPlayback(w http.ResponseWriter, r *http.Request, litepanURL string) bool {
-	accountID, fileID, ok, err := s.resolveLitePanSTRM(r.Context(), litepanURL)
+	accountID, fileID, ok, err := proxybase.ResolveLitePanSTRM(r.Context(), litepanURL, s.resolvePath)
 	if !ok {
 		return false
 	}
@@ -904,19 +857,19 @@ func isExpectedClientDisconnect(ctx context.Context, err error) bool {
 
 func embyMediaSourceCacheKey(cfg Config, mediaSourceID string) string {
 	serverKey := strings.TrimSpace(cfg.ID) + "\x00" + strings.TrimRight(strings.TrimSpace(cfg.EmbyURL), "/")
-	return serverKey + "\x00" + stripMediaSourcePrefix(strings.TrimSpace(mediaSourceID))
+	return serverKey + "\x00" + proxybase.StripMediaSourcePrefix(strings.TrimSpace(mediaSourceID))
 }
 
-func (s *Service) rememberMediaSource(cfg Config, itemID, mediaSourceID, playURL string) {
-	if strings.TrimSpace(mediaSourceID) == "" || !isLitePanSTRMURL(playURL) {
+func (s *Service) rememberMediaSource(cfg Config, viewer, itemID, mediaSourceID, playURL string) {
+	if viewer == "" || itemID == "" || strings.TrimSpace(mediaSourceID) == "" || !proxybase.HasLitePanSTRMPrefix(playURL) {
 		return
 	}
 	now := time.Now()
-	key := embyMediaSourceCacheKey(cfg, mediaSourceID)
+	key := viewer + embyMediaSourceCacheKey(cfg, mediaSourceID)
 	s.mediaSourceMu.Lock()
 	defer s.mediaSourceMu.Unlock()
 	for cacheKey, cached := range s.mediaSourceCache {
-		if cached == nil || !cached.lastUsed.Add(embyMediaSourceCacheTTL).After(now) {
+		if cached == nil || !cached.storedAt.Add(embyMediaSourceCacheTTL).After(now) {
 			delete(s.mediaSourceCache, cacheKey)
 		}
 	}
@@ -924,9 +877,9 @@ func (s *Service) rememberMediaSource(cfg Config, itemID, mediaSourceID, playURL
 		var oldestKey string
 		var oldest time.Time
 		for cacheKey, cached := range s.mediaSourceCache {
-			if cached != nil && (oldestKey == "" || cached.lastUsed.Before(oldest)) {
+			if cached != nil && (oldestKey == "" || cached.storedAt.Before(oldest)) {
 				oldestKey = cacheKey
-				oldest = cached.lastUsed
+				oldest = cached.storedAt
 			}
 		}
 		if oldestKey != "" {
@@ -936,30 +889,29 @@ func (s *Service) rememberMediaSource(cfg Config, itemID, mediaSourceID, playURL
 	s.mediaSourceCache[key] = &cachedMediaSource{
 		itemID:   strings.TrimSpace(itemID),
 		playURL:  strings.TrimSpace(playURL),
-		lastUsed: now,
+		storedAt: now,
 	}
 }
 
-func (s *Service) lookupMediaSource(cfg Config, itemID, mediaSourceID string) string {
-	if strings.TrimSpace(mediaSourceID) == "" {
+func (s *Service) lookupMediaSource(cfg Config, viewer, itemID, mediaSourceID string) string {
+	if viewer == "" || itemID == "" || strings.TrimSpace(mediaSourceID) == "" {
 		return ""
 	}
 	now := time.Now()
-	key := embyMediaSourceCacheKey(cfg, mediaSourceID)
+	key := viewer + embyMediaSourceCacheKey(cfg, mediaSourceID)
 	s.mediaSourceMu.Lock()
 	defer s.mediaSourceMu.Unlock()
 	cached := s.mediaSourceCache[key]
 	if cached == nil {
 		return ""
 	}
-	if !cached.lastUsed.Add(embyMediaSourceCacheTTL).After(now) {
+	if !cached.storedAt.Add(embyMediaSourceCacheTTL).After(now) {
 		delete(s.mediaSourceCache, key)
 		return ""
 	}
-	if cached.itemID != "" && strings.TrimSpace(itemID) != "" && cached.itemID != strings.TrimSpace(itemID) {
+	if cached.itemID != strings.TrimSpace(itemID) {
 		return ""
 	}
-	cached.lastUsed = now
 	return cached.playURL
 }
 
@@ -981,83 +933,62 @@ func (s *Service) redirectSTRMStream(w http.ResponseWriter, r *http.Request, cfg
 		"media_source_id", mediaSourceID,
 		"path", proxybase.LitePanPath(fullPath),
 	)
-	if mediaSourceID == "" {
-		s.log.Debug("Emby/Jellyfin 反代播放未携带媒体源，透传上游", "item_id", itemID)
+	viewer := proxybase.PlaybackViewer(r)
+	if mediaSourceID == "" || viewer == "" || itemID == "" {
+		s.log.Debug("Emby/Jellyfin 反代缺少播放身份或媒体源，透传上游", "item_id", itemID)
 		s.proxyRequest(w, r, cfg, fullPath)
 		return
 	}
-	if cachedURL := s.lookupMediaSource(cfg, itemID, mediaSourceID); cachedURL != "" {
-		ref, parsed := proxybase.ParseLitePanSTRMReference(cachedURL)
-		s.log.Debug("Emby/Jellyfin 反代命中 PlaybackInfo 版本缓存",
+	serve := func(playURL, resolvedFrom string) bool {
+		if playURL == "" {
+			return false
+		}
+		ref, parsed := proxybase.ParseLitePanSTRMReference(playURL)
+		s.log.Debug("Emby/Jellyfin 反代命中媒体源",
 			"item_id", itemID,
 			"requested_media_source_id", mediaSourceID,
+			"resolved_from", resolvedFrom,
 			"account_id", ref.AccountID,
 			"file_id", ref.FileID,
 			"path_based", ref.PathBased,
 			"litepan_url_parsed", parsed,
 		)
 		if proxybase.MatchesClientKeywords(r, cfg.DirectSTRMClients) {
-			proxybase.ServeSTRMDescriptor(w, r, cachedURL)
-			return
+			proxybase.ServeSTRMDescriptor(w, r, playURL)
+			return true
 		}
-		if s.serveLitePanPlayback(w, r, cachedURL) {
-			return
-		}
+		return s.serveLitePanPlayback(w, r, playURL)
 	}
-	item := s.fetchEmbyItem(r.Context(), cfg, itemID)
-	if item == nil {
-		item = s.fetchEmbyItem(r.Context(), cfg, stripMediaSourcePrefix(mediaSourceID))
-	}
-	if item == nil {
-		s.proxyRequest(w, r, cfg, fullPath)
+	if serve(s.lookupMediaSource(cfg, viewer, itemID, mediaSourceID), "cache") {
 		return
 	}
-	target := stripMediaSourcePrefix(mediaSourceID)
-	for _, mediaSource := range mediaSources(item) {
-		current := stripMediaSourcePrefix(stringValue(mediaSource, "Id", "ID"))
-		if current != "" && current != target {
-			continue
-		}
-		if redirectURL := s.extractLitePanSTRM(mediaSource, r, cfg); redirectURL != "" {
-			ref, parsed := proxybase.ParseLitePanSTRMReference(redirectURL)
-			s.log.Debug("Emby/Jellyfin 反代命中多版本媒体源",
-				"item_id", itemID,
-				"requested_media_source_id", mediaSourceID,
-				"matched_media_source_id", stringValue(mediaSource, "Id", "ID"),
-				"account_id", ref.AccountID,
-				"file_id", ref.FileID,
-				"path_based", ref.PathBased,
-				"litepan_url_parsed", parsed,
-			)
-			if proxybase.MatchesClientKeywords(r, cfg.DirectSTRMClients) {
-				proxybase.ServeSTRMDescriptor(w, r, redirectURL)
-				return
-			}
-			if s.serveLitePanPlayback(w, r, redirectURL) {
-				return
-			}
-		}
+	item, denied := s.fetchEmbyItem(r, cfg, itemID, nil)
+	if denied {
+		http.Error(w, "播放未获授权", http.StatusForbidden)
+		return
 	}
-	itemPath := normalizeMediaURL(stringValue(item, "Path"), r, cfg)
-	if isLitePanSTRMURL(itemPath) {
-		ref, parsed := proxybase.ParseLitePanSTRMReference(itemPath)
-		s.log.Debug("Emby/Jellyfin 反代多版本未命中，回退影片公共路径",
-			"item_id", itemID,
-			"requested_media_source_id", mediaSourceID,
-			"account_id", ref.AccountID,
-			"file_id", ref.FileID,
-			"path_based", ref.PathBased,
-			"litepan_url_parsed", parsed,
-		)
-		if proxybase.MatchesClientKeywords(r, cfg.DirectSTRMClients) {
-			proxybase.ServeSTRMDescriptor(w, r, itemPath)
-			return
-		}
-		if s.serveLitePanPlayback(w, r, itemPath) {
+	playURL, resolvedFrom := s.itemSTRM(item, mediaSourceID, false, r, cfg)
+	if playURL != "" {
+		s.rememberMediaSource(cfg, viewer, itemID, mediaSourceID, playURL)
+		if serve(playURL, resolvedFrom) {
 			return
 		}
 	}
 	s.proxyRequest(w, r, cfg, fullPath)
+}
+
+func (s *Service) itemSTRM(item map[string]any, mediaSourceID string, multiple bool, r *http.Request, cfg Config) (string, string) {
+	source, allowItemPath := proxybase.SelectMediaSource(mediaSources(item), mediaSourceID, multiple)
+	if url := s.extractLitePanSTRM(source, r, cfg); url != "" {
+		return url, "item_media_source"
+	}
+	if allowItemPath {
+		path := normalizeMediaURL(stringValue(item, "Path"), r, cfg)
+		if proxybase.HasLitePanSTRMPrefix(path) {
+			return path, "item_path_fallback"
+		}
+	}
+	return "", ""
 }
 
 func (s *Service) modifyPlaybackInfo(w http.ResponseWriter, r *http.Request, cfg Config, fullPath string) {
@@ -1079,21 +1010,33 @@ func (s *Service) modifyPlaybackInfo(w http.ResponseWriter, r *http.Request, cfg
 	if m := playbackInfoPathRE.FindStringSubmatch(fullPath); len(m) > 1 {
 		itemID = m[1]
 	}
-	item := s.fetchEmbyItem(r.Context(), cfg, itemID)
+	viewer := proxybase.PlaybackViewer(r)
+	var item map[string]any
+	if viewer != "" && itemID != "" && resp.StatusCode == http.StatusOK {
+		item, _ = s.fetchEmbyItem(r, cfg, itemID, payload)
+	}
+	// Emby 可能对不可见条目仍返回 PlaybackInfo，不能据此下发或缓存 STRM。
+	if item == nil {
+		for _, source := range mediaSources(payload) {
+			if s.extractLitePanSTRM(source, r, cfg) != "" {
+				http.Error(w, "播放未获授权", http.StatusForbidden)
+				return
+			}
+		}
+		resp.WriteTo(w)
+		return
+	}
 	changed := false
-	for _, mediaSource := range mediaSources(payload) {
-		mediaSourceID := stringValue(mediaSource, "Id", "ID")
-		itemMediaSource := findMediaSourceByID(item, mediaSourceID)
+	sources := mediaSources(payload)
+	for _, mediaSource := range sources {
+		mediaSourceID := proxybase.MediaSourceID(mediaSource)
+		if mediaSourceID == "" && len(sources) > 1 {
+			continue
+		}
 		litepanURL := s.extractLitePanSTRM(mediaSource, r, cfg)
 		resolvedFrom := "playback_info"
-		if litepanURL == "" && itemMediaSource != nil {
-			litepanURL = s.extractLitePanSTRM(itemMediaSource, r, cfg)
-			resolvedFrom = "item_media_source"
-		}
-		itemPath := normalizeMediaURL(stringValue(item, "Path"), r, cfg)
-		if litepanURL == "" && isLitePanSTRMURL(itemPath) {
-			litepanURL = itemPath
-			resolvedFrom = "item_path_fallback"
+		if litepanURL == "" {
+			litepanURL, resolvedFrom = s.itemSTRM(item, mediaSourceID, len(sources) > 1, r, cfg)
 		}
 		if litepanURL == "" {
 			s.log.Debug("Emby/Jellyfin 反代 PlaybackInfo 未找到 LitePan STRM",
@@ -1112,8 +1055,8 @@ func (s *Service) modifyPlaybackInfo(w http.ResponseWriter, r *http.Request, cfg
 			"path_based", ref.PathBased,
 			"litepan_url_parsed", parsed,
 		)
-		s.rememberMediaSource(cfg, itemID, mediaSourceID, litepanURL)
-		directPath := proxiedVideoPath(r, cfg, strutil.FirstNonEmpty(itemID, stripMediaSourcePrefix(mediaSourceID)), mediaSourceID)
+		s.rememberMediaSource(cfg, viewer, itemID, mediaSourceID, litepanURL)
+		directPath := proxiedVideoPath(r, itemID, mediaSourceID)
 		mediaSource["SupportsDirectPlay"] = true
 		mediaSource["SupportsDirectStream"] = true
 		mediaSource["SupportsTranscoding"] = false
@@ -1148,55 +1091,52 @@ func (s *Service) modifyBaseHTMLPlayer(w http.ResponseWriter, r *http.Request, c
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	body := resp.Body
-	crossOriginGuard := []byte(";try{(function(){var s=Element.prototype.setAttribute;Element.prototype.setAttribute=function(n,v){if(this&&this.tagName&&/^(VIDEO|AUDIO)$/i.test(this.tagName)&&String(n).toLowerCase()==='crossorigin')return;return s.call(this,n,v)};try{Object.defineProperty(HTMLMediaElement.prototype,'crossOrigin',{get:function(){return null},set:function(){return null},configurable:true})}catch(e){}})()}catch(e){};")
-	body = bytes.ReplaceAll(body, []byte(`mediaSource.IsRemote&&"DirectPlay"===playMethod?null:"anonymous"`), []byte("null"))
-	body = htmlCrossOriginRE.ReplaceAll(body, []byte("null"))
-	if !bytes.Contains(body, []byte("HTMLMediaElement.prototype,'crossOrigin'")) {
-		body = append(crossOriginGuard, body...)
-	}
-	resp.Body = body
-	resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
-	resp.Header.Set("Cache-Control", "no-store")
-	resp.Header.Del("Content-Encoding")
+	proxybase.PatchBaseHTMLPlayer(resp)
 	resp.WriteTo(w)
 }
 
 func (s *Service) proxyRequest(w http.ResponseWriter, r *http.Request, cfg Config, fullPath string) {
-	target, err := targetURL(cfg, fullPath, r.URL.RawQuery)
+	targetValue, err := targetURL(cfg, fullPath, r.URL.RawQuery)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	var body io.Reader
-	if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-		data, readErr := io.ReadAll(r.Body)
-		if readErr != nil {
-			http.Error(w, readErr.Error(), http.StatusBadRequest)
-			return
-		}
-		if len(data) > 0 {
-			body = bytes.NewReader(data)
-		}
-	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, body)
+	target, err := url.Parse(targetValue)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	proxybase.CopyHeaders(req.Header, r.Header)
-	resp, err := s.client.Do(req)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
+	var transport http.RoundTripper
+	if s.client != nil {
+		transport = s.client.Transport
 	}
-	defer resp.Body.Close()
-	if loc := resp.Header.Get("Location"); loc != "" {
-		resp.Header.Set("Location", rewriteLocation(loc, cfg, r))
+	proxy := &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			outURL := *target
+			pr.Out.URL = &outURL
+			pr.Out.Host = target.Host
+			pr.SetXForwarded()
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if loc := resp.Header.Get("Location"); loc != "" {
+				resp.Header.Set("Location", rewriteLocation(loc, cfg, r))
+			}
+			// 拖动进度条时浏览器会直连 CDN，后续 Range 请求不再经过首次 302。
+			if strings.HasSuffix(target.Path, "/web/index.html") && !strings.EqualFold(resp.Header.Get("Referrer-Policy"), "no-referrer") {
+				resp.Header.Set("Referrer-Policy", "same-origin")
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
+			if req.Context().Err() != nil {
+				return
+			}
+			s.log.Warn("Emby 反代请求失败", "path", req.URL.Path, "error", err)
+			http.Error(w, err.Error(), http.StatusBadGateway)
+		},
 	}
-	proxybase.CopyHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.CopyBuffer(w, resp.Body, make([]byte, 128*1024))
+	proxy.ServeHTTP(w, r)
 }
 
 func (s *Service) requestUpstream(r *http.Request, cfg Config, fullPath string) (*proxybase.BufferedResponse, error) {
@@ -1218,12 +1158,12 @@ func (s *Service) requestUpstream(r *http.Request, cfg Config, fullPath string) 
 	return proxybase.DoBuffered(s.client, req)
 }
 
-func (s *Service) fetchEmbyItem(ctx context.Context, cfg Config, itemID string) map[string]any {
-	itemID = stripMediaSourcePrefix(itemID)
+func (s *Service) fetchEmbyItem(r *http.Request, cfg Config, itemID string, playbackInfo map[string]any) (item map[string]any, denied bool) {
+	itemID = proxybase.StripMediaSourcePrefix(itemID)
 	if itemID == "" {
-		return nil
+		return nil, false
 	}
-	params := mediaServerQuery(cfg.APIKey)
+	params := proxybase.ViewerQuery(r)
 	params.Set("Ids", itemID)
 	params.Set("Limit", "1")
 	params.Set("Fields", "Path,MediaSources")
@@ -1234,11 +1174,14 @@ func (s *Service) fetchEmbyItem(ctx context.Context, cfg Config, itemID string) 
 		candidates = []string{base + "/Items"}
 	}
 	for _, endpoint := range candidates {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+params.Encode(), nil)
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint+"?"+params.Encode(), nil)
 		if err != nil {
 			continue
 		}
-		setMediaServerAuth(req, cfg.APIKey)
+		proxybase.CopyHeaders(req.Header, r.Header)
+		req.Header.Del("Range")
+		req.Header.Del("If-Range")
+		req.Header.Set("Accept-Encoding", "identity")
 		resp, err := s.client.Do(req)
 		if err != nil {
 			continue
@@ -1248,17 +1191,97 @@ func (s *Service) fetchEmbyItem(ctx context.Context, cfg Config, itemID string) 
 		}
 		err = json.NewDecoder(resp.Body).Decode(&payload)
 		resp.Body.Close()
-		if err == nil && resp.StatusCode < 400 && len(payload.Items) > 0 {
-			return payload.Items[0]
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			return nil, true
+		}
+		if err != nil || resp.StatusCode != http.StatusOK || payload.Items == nil {
+			continue
+		}
+		if len(payload.Items) == 0 || stringValue(payload.Items[0], "Id", "ID") != itemID {
+			return nil, true
+		}
+		item = payload.Items[0]
+		if s.plainMediaItem(item, playbackInfo, r, cfg) {
+			return nil, false
+		}
+		if allowed, denied := s.playbackAccess(req, r); !allowed {
+			return nil, denied
+		}
+		return item, false
+	}
+	return nil, false
+}
+
+// 多版本影片的 STRM 可能只出现在 PlaybackInfo 中。没有明确路径时仍核对播放权限。
+func (s *Service) plainMediaItem(item, info map[string]any, r *http.Request, cfg Config) bool {
+	path := stringValue(item, "Path")
+	if proxybase.HasLitePanSTRMPrefix(path) {
+		return false
+	}
+	for _, source := range append(mediaSources(item), mediaSources(info)...) {
+		if s.extractLitePanSTRM(source, r, cfg) != "" {
+			return false
+		}
+		if path == "" {
+			path = stringValue(source, "Path")
 		}
 	}
-	return nil
+	return path != ""
+}
+
+// 条目可见不代表允许播放，接管取流前还需核对用户策略。
+func (s *Service) playbackAccess(req, r *http.Request) (allowed, denied bool) {
+	userID := queryValue(r, "userid")
+	credentials := proxybase.ViewerQuery(r).Encode()
+	base := strings.TrimSuffix(req.URL.Path, "/Items")
+	get := func(path string, out any) int {
+		check := req.Clone(req.Context())
+		check.URL.Path = base + path
+		check.URL.RawQuery = credentials
+		resp, err := s.client.Do(check)
+		if err != nil {
+			return 0
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(out) != nil {
+			return 0
+		}
+		return resp.StatusCode
+	}
+	if userID == "" {
+		// 部分播放器直接取流，不传 UserId。只使用上游可明确归属的会话。
+		var sessions []struct{ UserID, DeviceID string }
+		if get("/Sessions", &sessions) != http.StatusOK {
+			return false, false
+		}
+		deviceID := strutil.FirstNonEmpty(queryValue(r, "deviceid"), r.Header.Get("X-Emby-Device-Id"), proxybase.EmbyAuthorizationField(r, "DeviceId"))
+		for _, session := range sessions {
+			if session.UserID == "" || deviceID != "" && session.DeviceID != deviceID {
+				continue
+			}
+			if userID != "" && userID != session.UserID {
+				return false, false
+			}
+			userID = session.UserID
+		}
+		if userID == "" {
+			return false, false
+		}
+	}
+	var profile struct {
+		Policy struct{ EnableMediaPlayback *bool }
+	}
+	status := get("/Users/"+url.PathEscape(userID), &profile)
+	if status != http.StatusOK || profile.Policy.EnableMediaPlayback == nil {
+		return false, status == http.StatusForbidden || status == http.StatusUnauthorized
+	}
+	return *profile.Policy.EnableMediaPlayback, !*profile.Policy.EnableMediaPlayback
 }
 
 func (s *Service) extractLitePanSTRM(mediaSource map[string]any, r *http.Request, cfg Config) string {
 	for _, key := range []string{"Path", "DirectStreamUrl", "DirectStreamURL", "TranscodingUrl"} {
 		value := normalizeMediaURL(stringValue(mediaSource, key), r, cfg)
-		if isLitePanSTRMURL(value) {
+		if proxybase.HasLitePanSTRMPrefix(value) {
 			return value
 		}
 	}
@@ -1269,7 +1292,7 @@ func (s *Service) inferLitePanMediaInfo(ctx context.Context, litepanURL, ua stri
 	if s.playback == nil {
 		return nil
 	}
-	accountID, fileID, ok, err := s.resolveLitePanSTRM(ctx, litepanURL)
+	accountID, fileID, ok, err := proxybase.ResolveLitePanSTRM(ctx, litepanURL, s.resolvePath)
 	if !ok || err != nil {
 		return nil
 	}
@@ -1329,17 +1352,11 @@ func normalizeEmbyURL(raw string) (string, error) {
 	return v, nil
 }
 
-func proxiedVideoPath(r *http.Request, cfg Config, itemID, mediaSourceID string) string {
+func proxiedVideoPath(r *http.Request, itemID, mediaSourceID string) string {
 	q := r.URL.Query()
 	q.Set("MediaSourceId", mediaSourceID)
 	if q.Get("static") == "" {
 		q.Set("static", "true")
-	}
-	if q.Get("api_key") == "" {
-		q.Set("api_key", cfg.APIKey)
-	}
-	if q.Get("ApiKey") == "" {
-		q.Set("ApiKey", cfg.APIKey)
 	}
 	return "/Videos/" + itemID + "/stream?" + q.Encode()
 }
@@ -1386,11 +1403,6 @@ func normalizeMediaURL(candidate string, r *http.Request, cfg Config) string {
 	return value
 }
 
-func isLitePanSTRMURL(value string) bool {
-	pathValue := strings.ToLower(proxybase.LitePanPath(value))
-	return strings.HasPrefix(pathValue, "/api/strm/play/") || strings.HasPrefix(pathValue, "/api/strm/path/")
-}
-
 func rewriteLocation(location string, cfg Config, r *http.Request) string {
 	embyURL := strings.TrimRight(cfg.EmbyURL, "/")
 	if strings.HasPrefix(location, embyURL) {
@@ -1407,10 +1419,6 @@ func queryValue(r *http.Request, key string) string {
 		}
 	}
 	return ""
-}
-
-func stripMediaSourcePrefix(value string) string {
-	return strings.TrimPrefix(value, "mediasource_")
 }
 
 func stringValue(m map[string]any, keys ...string) string {
@@ -1440,17 +1448,6 @@ func mediaSources(m map[string]any) []map[string]any {
 		}
 	}
 	return out
-}
-
-func findMediaSourceByID(item map[string]any, mediaSourceID string) map[string]any {
-	target := stripMediaSourcePrefix(mediaSourceID)
-	for _, mediaSource := range mediaSources(item) {
-		current := stripMediaSourcePrefix(stringValue(mediaSource, "Id", "ID"))
-		if current == "" || current == target {
-			return mediaSource
-		}
-	}
-	return nil
 }
 
 func maskSecret(value string) string {

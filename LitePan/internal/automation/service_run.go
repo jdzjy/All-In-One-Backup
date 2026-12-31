@@ -15,6 +15,21 @@ import (
 	"litepan/internal/strmscrape"
 )
 
+type actionResult struct {
+	Status  string `json:"status"`
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+type runStep struct {
+	Index     int    `json:"index"`
+	Type      string `json:"type"`
+	Name      string `json:"name"`
+	Condition string `json:"condition"`
+	actionResult
+}
+
 func (s *Service) RunAsync(ctx context.Context, id int64, triggerSource string) (map[string]any, error) {
 	res := s.submitRun(id, triggerSource, false)
 	if res.stopped {
@@ -55,12 +70,13 @@ func (s *Service) runRule(queued queuedRun) {
 		return
 	}
 	actions := decodeActions(rule.Actions)
+	steps := make([]runStep, 0, len(actions))
 	run := &domain.AutomationRun{
 		RuleID:        id,
 		TriggerSource: triggerSource,
 		Status:        domain.AutomationRunRunning,
 		StartedAt:     time.Now(),
-		Result:        mustJSON(map[string]any{"steps": []map[string]any{}}),
+		Result:        mustJSON(map[string]any{"steps": steps}),
 	}
 	runID, err := s.runs.Create(ctx, run)
 	if err != nil {
@@ -69,7 +85,6 @@ func (s *Service) runRule(queued queuedRun) {
 	}
 	run.ID = runID
 
-	steps := make([]map[string]any, 0, len(actions))
 	previousSuccess := true
 	message := "执行完成"
 	status := domain.AutomationRunSuccess
@@ -77,35 +92,33 @@ func (s *Service) runRule(queued queuedRun) {
 		if ctx.Err() != nil {
 			break
 		}
-		name := actionDisplayName(action)
-		step := map[string]any{
-			"index":     i,
-			"type":      action.Type,
-			"name":      name,
-			"condition": normalizedCondition(action.Condition, i),
-			"status":    "skipped",
-			"success":   true,
-			"message":   "条件未满足，已跳过",
+		step := runStep{
+			Index:     i,
+			Type:      action.Type,
+			Name:      actionDisplayName(action),
+			Condition: normalizedCondition(action, i),
 		}
-		if shouldRunAction(action.Condition, previousSuccess, i) {
-			s.setRunningStep(id, i, name, action.Type)
-			result := s.executeAction(ctx, action, actions[i+1:])
-			for k, v := range result {
-				step[k] = v
+		if shouldRunAction(step.Condition, previousSuccess) {
+			s.setRunningStep(id, i, step.Name, step.Type)
+			if action.Type == domain.AutomationActionNotify {
+				step.actionResult = s.runNotify(ctx, rule, parseNotifyActionParams(action.Params), steps)
+			} else {
+				step.actionResult = s.executeAction(ctx, action, actions[i+1:])
+				// 后续条件只看最近一次实际执行的业务结果，通知和条件跳过都不改变它。
+				previousSuccess = step.Success
 			}
-			ok, _ := step["success"].(bool)
-			previousSuccess = ok
-			// 是否继续按步骤策略判断，整条规则仍保留已经发生的异常。
-			if step["status"] == "partial" && status == domain.AutomationRunSuccess {
+			if step.Status == domain.AutomationRunPartial && status == domain.AutomationRunSuccess {
 				status = domain.AutomationRunPartial
-				message = fmt.Sprintf("第 %d 步「%s」部分完成", i+1, name)
+				message = fmt.Sprintf("第 %d 步「%s」部分完成", i+1, step.Name)
 			}
-			if step["status"] == "failed" {
+			if step.Status == domain.AutomationRunFailed {
 				status = domain.AutomationRunFailed
-				if msg := strings.TrimSpace(anyString(step["message"])); msg != "" {
+				if msg := strings.TrimSpace(step.Message); msg != "" {
 					message = msg
 				}
 			}
+		} else {
+			step.actionResult = actionResult{Status: "skipped", Success: true, Message: "条件未满足，已跳过"}
 		}
 		steps = append(steps, step)
 	}
@@ -131,7 +144,7 @@ func (s *Service) runRule(queued queuedRun) {
 	}
 }
 
-func (s *Service) executeAction(ctx context.Context, action RuleAction, following []RuleAction) map[string]any {
+func (s *Service) executeAction(ctx context.Context, action RuleAction, following []RuleAction) actionResult {
 	switch action.Type {
 	case domain.AutomationActionCacheClear:
 		return s.runCacheClear(ctx, following)
@@ -158,7 +171,57 @@ func (s *Service) executeAction(ctx context.Context, action RuleAction, followin
 	}
 }
 
-func (s *Service) runCacheClear(ctx context.Context, following []RuleAction) map[string]any {
+func (s *Service) runNotify(ctx context.Context, rule *domain.AutomationRule, params notifyActionParams, completed []runStep) actionResult {
+	if s.notifier == nil {
+		return actionFailure("通知服务未就绪")
+	}
+	level := "success"
+	statusLabel := "执行完成"
+	for _, step := range completed {
+		switch step.Status {
+		case domain.AutomationRunFailed:
+			level = "error"
+			statusLabel = "执行失败"
+		case domain.AutomationRunPartial:
+			if level != "error" {
+				level = "warning"
+				statusLabel = "部分完成"
+			}
+		}
+	}
+	title := params.title
+	if title == "" {
+		title = fmt.Sprintf("自动联动「%s」%s", rule.Name, statusLabel)
+	}
+	var lines []string
+	if params.message != "" {
+		lines = append(lines, params.message)
+	}
+	for _, step := range completed {
+		icon := "✅"
+		switch step.Status {
+		case domain.AutomationRunFailed:
+			icon = "❌"
+		case domain.AutomationRunPartial:
+			icon = "⚠️"
+		case "skipped":
+			icon = "⏭️"
+		}
+		line := fmt.Sprintf("%s %s", icon, step.Name)
+		if msg := strings.TrimSpace(step.Message); msg != "" {
+			line += "：" + msg
+		}
+		lines = append(lines, line)
+	}
+	body := strings.Join(lines, "\n")
+	if body == "" {
+		body = fmt.Sprintf("规则「%s」已触发通知", rule.Name)
+	}
+	s.notifier.Notify(ctx, level, domain.NotificationCategoryAutomation, title, body, 0, rule.ID)
+	return actionSuccess("已生成通知", map[string]any{"title": title, "level": level})
+}
+
+func (s *Service) runCacheClear(ctx context.Context, following []RuleAction) actionResult {
 	if s.files == nil {
 		return actionFailure("文件服务未就绪")
 	}
@@ -169,7 +232,7 @@ func (s *Service) runCacheClear(ctx context.Context, following []RuleAction) map
 	for _, accountID := range accountIDs {
 		s.files.InvalidateDirectoryCaches(accountID)
 	}
-	return actionResult("success", true, fmt.Sprintf("已刷新 %d 个账号的目录缓存", len(accountIDs)), map[string]any{"account_ids": accountIDs})
+	return actionSuccess(fmt.Sprintf("已刷新 %d 个账号的目录缓存", len(accountIDs)), map[string]any{"account_ids": accountIDs})
 }
 
 func (s *Service) collectCacheClearAccountIDs(ctx context.Context, actions []RuleAction) []int64 {
@@ -216,18 +279,18 @@ func (s *Service) collectCacheClearAccountIDs(ctx context.Context, actions []Rul
 	return accountIDs
 }
 
-func (s *Service) runDelay(ctx context.Context, seconds int) map[string]any {
+func (s *Service) runDelay(ctx context.Context, seconds int) actionResult {
 	timer := time.NewTimer(time.Duration(seconds) * time.Second)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return actionFailure("等待被取消")
 	case <-timer.C:
-		return actionResult("success", true, fmt.Sprintf("已等待 %d 秒", seconds), map[string]any{"seconds": seconds})
+		return actionSuccess(fmt.Sprintf("已等待 %d 秒", seconds), map[string]any{"seconds": seconds})
 	}
 }
 
-func (s *Service) runOrganize(ctx context.Context, params organizeActionParams) map[string]any {
+func (s *Service) runOrganize(ctx context.Context, params organizeActionParams) actionResult {
 	taskID := params.taskID
 	if taskID == "" {
 		return actionFailure("未选择整理任务")
@@ -261,7 +324,7 @@ func (s *Service) runOrganize(ctx context.Context, params organizeActionParams) 
 	if outcome.success && outcome.abnormalSkipped > 0 {
 		stepStatus = "partial"
 	}
-	return actionResult(stepStatus, outcome.success, outcome.message, map[string]any{
+	data := map[string]any{
 		"task_id":          task.ID,
 		"name":             task.TaskName,
 		"summary":          summary,
@@ -270,7 +333,8 @@ func (s *Service) runOrganize(ctx context.Context, params organizeActionParams) 
 		"abnormal_skipped": outcome.abnormalSkipped,
 		"normal_skipped":   outcome.normalSkipped,
 		"risk_total":       outcome.riskTotal,
-	})
+	}
+	return actionResult{Status: stepStatus, Success: outcome.success, Message: outcome.message, Data: data}
 }
 
 type organizeActionOutcome struct {
@@ -327,7 +391,7 @@ func evaluateOrganizeAction(summary map[string]any, maxRisk int, runCompleted bo
 	}
 }
 
-func (s *Service) runStrm(ctx context.Context, params strmScanParams) map[string]any {
+func (s *Service) runStrm(ctx context.Context, params strmScanParams) actionResult {
 	taskID := params.taskID
 	if taskID <= 0 {
 		return actionFailure("未选择 STRM 任务")
@@ -357,11 +421,12 @@ func (s *Service) runStrm(ctx context.Context, params strmScanParams) map[string
 					message = "STRM 任务执行失败"
 				}
 			}
-			return actionResult(status, success, message, map[string]any{
+			data := map[string]any{
 				"task_id":          task.ID,
 				"name":             task.Name,
 				"last_scan_status": outcome.LastScanStatus,
-			})
+			}
+			return actionResult{Status: status, Success: success, Message: message, Data: data}
 		}
 		if !active {
 			return actionFailure("STRM 任务未执行或已停止")
@@ -384,7 +449,7 @@ type strmScrapeTaskOutcome struct {
 	RunError string
 }
 
-func (s *Service) runStrmScrape(ctx context.Context, params strmScrapeActionParams) map[string]any {
+func (s *Service) runStrmScrape(ctx context.Context, params strmScrapeActionParams) actionResult {
 	if s.strmScrape == nil {
 		return actionFailure("STRM 刮削服务未就绪")
 	}
@@ -523,9 +588,9 @@ func strmScrapeMessage(progress strmscrape.Progress, status string) string {
 	return message
 }
 
-func strmScrapeTaskResult(outcome strmScrapeTaskOutcome, params strmScrapeActionParams) map[string]any {
+func strmScrapeTaskResult(outcome strmScrapeTaskOutcome, params strmScrapeActionParams) actionResult {
 	progress := outcome.Progress
-	return actionResult(outcome.Status, outcome.Success, outcome.Message, map[string]any{
+	data := map[string]any{
 		"task_id":        outcome.TaskID,
 		"name":           outcome.TaskName,
 		"total":          progress.Total,
@@ -533,10 +598,11 @@ func strmScrapeTaskResult(outcome strmScrapeTaskOutcome, params strmScrapeAction
 		"skipped":        progress.Skipped,
 		"failed":         progress.Failed,
 		"failure_policy": params.failurePolicy,
-	})
+	}
+	return actionResult{Status: outcome.Status, Success: outcome.Success, Message: outcome.Message, Data: data}
 }
 
-func strmScrapeAllTasksResult(outcomes []strmScrapeTaskOutcome, params strmScrapeActionParams) map[string]any {
+func strmScrapeAllTasksResult(outcomes []strmScrapeTaskOutcome, params strmScrapeActionParams) actionResult {
 	aggregate := strmscrape.Progress{}
 	tasks := make([]map[string]any, 0, len(outcomes))
 	var runErrors []string
@@ -584,7 +650,7 @@ func strmScrapeAllTasksResult(outcomes []strmScrapeTaskOutcome, params strmScrap
 			message += fmt.Sprintf("；跳过 %d 个无可刮削文件的任务", skippedTasks)
 		}
 	}
-	return actionResult(status, success, message, map[string]any{
+	data := map[string]any{
 		"task_count":     len(outcomes),
 		"skipped_tasks":  skippedTasks,
 		"tasks":          tasks,
@@ -593,7 +659,8 @@ func strmScrapeAllTasksResult(outcomes []strmScrapeTaskOutcome, params strmScrap
 		"skipped":        aggregate.Skipped,
 		"failed":         aggregate.Failed,
 		"failure_policy": params.failurePolicy,
-	})
+	}
+	return actionResult{Status: status, Success: success, Message: message, Data: data}
 }
 
 func strmScrapeOutcome(progress strmscrape.Progress, policy string) (string, bool) {
@@ -611,7 +678,7 @@ func strmScrapeOutcome(progress strmscrape.Progress, policy string) (string, boo
 	return "partial", true
 }
 
-func (s *Service) runEmbyRefresh(ctx context.Context, params embyActionParams) map[string]any {
+func (s *Service) runEmbyRefresh(ctx context.Context, params embyActionParams) actionResult {
 	if s.emby == nil {
 		return actionFailure("Emby/Jellyfin 服务未就绪")
 	}
@@ -628,7 +695,7 @@ func (s *Service) runEmbyRefresh(ctx context.Context, params embyActionParams) m
 	if result.Mode == "library" && result.LibraryName != "" {
 		message = "已通知 Emby/Jellyfin 扫描媒体库：" + result.LibraryName
 	}
-	return actionResult("success", true, message, map[string]any{
+	return actionSuccess(message, map[string]any{
 		"emby_id":      result.ConfigID,
 		"emby_name":    result.ConfigName,
 		"mode":         result.Mode,
@@ -638,7 +705,7 @@ func (s *Service) runEmbyRefresh(ctx context.Context, params embyActionParams) m
 	})
 }
 
-func (s *Service) runEmbyCompleteMediaInfo(ctx context.Context, params embyActionParams) map[string]any {
+func (s *Service) runEmbyCompleteMediaInfo(ctx context.Context, params embyActionParams) actionResult {
 	if s.emby == nil {
 		return actionFailure("Emby/Jellyfin 服务未就绪")
 	}
@@ -674,10 +741,10 @@ func (s *Service) runEmbyCompleteMediaInfo(ctx context.Context, params embyActio
 			status, success = "failed", false
 		}
 	}
-	return actionResult(status, success, message, result)
+	return actionResult{Status: status, Success: success, Message: message, Data: result}
 }
 
-func (s *Service) runFnosLibraryAction(ctx context.Context, params fnosLibraryActionParams, refreshMetadata bool) map[string]any {
+func (s *Service) runFnosLibraryAction(ctx context.Context, params fnosLibraryActionParams, refreshMetadata bool) actionResult {
 	if s.fnos == nil {
 		return actionFailure("飞牛影视服务未就绪")
 	}
@@ -698,16 +765,16 @@ func (s *Service) runFnosLibraryAction(ctx context.Context, params fnosLibraryAc
 	if params.libraryName != "" {
 		message += "：" + params.libraryName
 	}
-	return actionResult("success", true, message, map[string]any{"library_id": params.libraryID, "library_name": params.libraryName})
+	return actionSuccess(message, map[string]any{"library_id": params.libraryID, "library_name": params.libraryName})
 }
 
-func (s *Service) runFnosCompleteMediaInfo(ctx context.Context, params fnosLibraryActionParams) map[string]any {
+func (s *Service) runFnosCompleteMediaInfo(ctx context.Context, params fnosLibraryActionParams) actionResult {
 	if s.fnos == nil {
 		return actionFailure("飞牛影视服务未就绪")
 	}
 	result, err := s.fnos.CompleteMediaInfo(ctx, fnosproxy.CompleteMediaInfoRequest{LibraryID: params.libraryID})
 	if err != nil {
-		return actionResult("failed", false, err.Error(), result)
+		return actionResult{Status: "failed", Message: err.Error(), Data: result}
 	}
 	status, success := "success", true
 	scope := fmt.Sprintf("%d 个条目", result.Scanned)
@@ -741,7 +808,7 @@ func (s *Service) runFnosCompleteMediaInfo(ctx context.Context, params fnosLibra
 	if result.Skipped > 0 {
 		message += fmt.Sprintf("；跳过 %d 个不适用条目", result.Skipped)
 	}
-	return actionResult(status, success, message, result)
+	return actionResult{Status: status, Success: success, Message: message, Data: result}
 }
 
 type submitRunResult struct {
@@ -837,9 +904,9 @@ func (s *Service) setRunningStep(ruleID int64, index int, name, actionType strin
 	s.mu.Unlock()
 }
 
-func normalizedCondition(v string, index int) string {
-	cond := strings.TrimSpace(v)
-	if index == 0 {
+func normalizedCondition(action RuleAction, index int) string {
+	cond := strings.TrimSpace(action.Condition)
+	if index == 0 || (action.Type == domain.AutomationActionNotify && cond == "") {
 		return domain.AutomationConditionAlways
 	}
 	switch cond {
@@ -850,8 +917,8 @@ func normalizedCondition(v string, index int) string {
 	}
 }
 
-func shouldRunAction(condition string, previousSuccess bool, index int) bool {
-	switch normalizedCondition(condition, index) {
+func shouldRunAction(condition string, previousSuccess bool) bool {
+	switch condition {
 	case domain.AutomationConditionAlways:
 		return true
 	case domain.AutomationConditionPrevFailed:
@@ -886,6 +953,8 @@ func actionDisplayName(action RuleAction) string {
 		return "飞牛影视刷新元数据"
 	case domain.AutomationActionFnosCompleteMediaInfo:
 		return "飞牛影视补媒体信息"
+	case domain.AutomationActionNotify:
+		return "发送通知"
 	default:
 		return action.Type
 	}

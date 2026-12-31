@@ -1,6 +1,8 @@
 package fnosproxy
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -277,10 +281,17 @@ func TestProxyRequestRewritesLocation(t *testing.T) {
 }
 
 func TestRedirectSTRMStreamUsesLitePanPlayback(t *testing.T) {
+	for _, base := range []string{"http://127.0.0.1:5211", "https://proxy.example/litepan"} {
+		t.Run(base, func(t *testing.T) { testRedirectSTRMStream(t, base) })
+	}
+}
+
+func testRedirectSTRMStream(t *testing.T, base string) {
 	fileID := "file-non-infuse"
-	litepanURL := fmt.Sprintf("http://127.0.0.1:5211/api/strm/play/7/%s/t/token/n/demo.mkv", strm.EncodeFileKey(fileID))
+	litepanURL := strm.BuildPlayURL(base, 7, fileID, "demo.mkv", "token", false, nil)
 	service := New(Options{})
-	service.rememberSource("ms4", "item-4", "/movie/demo.strm", litepanURL)
+	viewer := proxybase.PlaybackViewer(httptest.NewRequest(http.MethodGet, "/?api_key=viewer", nil))
+	service.rememberSource(viewer, "ms4", "item-4", "/movie/demo.strm", litepanURL)
 	var gotReq playback.Request
 	var gotIntent playback.Intent
 	service.servePlayback = func(w http.ResponseWriter, r *http.Request, req playback.Request, intent playback.Intent) error {
@@ -291,7 +302,7 @@ func TestRedirectSTRMStreamUsesLitePanPlayback(t *testing.T) {
 		return nil
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/Videos/item-4/stream?MediaSourceId=ms4", nil)
+	req := httptest.NewRequest(http.MethodGet, "/Videos/item-4/stream?MediaSourceId=ms4&api_key=viewer", nil)
 	req.Header.Set("User-Agent", "SenPlayer/1.0")
 	rec := httptest.NewRecorder()
 
@@ -313,15 +324,54 @@ func TestRedirectSTRMStreamUsesLitePanPlayback(t *testing.T) {
 	}
 }
 
+func TestSTRMWithoutPlaybackInfoUsesCurrentUserDetail(t *testing.T) {
+	dir := t.TempDir()
+	const playURL = "https://cdn.example/video.mp4"
+	if err := os.WriteFile(filepath.Join(dir, "movie.strm"), []byte(playURL), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/emby/Items/42/Download", "/Items/42/File", "/Videos/42/stream?MediaSourceId=42"} {
+		t.Run(route, func(t *testing.T) {
+			s := New(Options{StrmDir: dir})
+			s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/emby/Users/Me/Items/42" || r.Header.Get("X-Emby-Token") != "viewer" {
+					t.Fatalf("应使用当前播放用户查询影片详情，实际路径 %s", r.URL.Path)
+				}
+				if r.Header.Get("Range") != "" || r.Header.Get("If-Range") != "" {
+					t.Fatal("详情请求不应携带视频字节范围")
+				}
+				body := `{"Path":"/library/movie.strm"}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			req := httptest.NewRequest(http.MethodGet, route, nil)
+			req.Header.Set("X-Emby-Token", "viewer")
+			req.Header.Set("Range", "bytes=131072-")
+			req.Header.Set("If-Range", `"video"`)
+			rec := httptest.NewRecorder()
+			cfg := Config{FnosURL: "http://fnos.test", PathMaps: "/library"}
+			path := strings.TrimPrefix(req.URL.Path, "/")
+			if strings.HasPrefix(path, "Videos/") {
+				s.redirectSTRMStream(rec, req, cfg, path)
+			} else {
+				s.redirectItemFile(rec, req, cfg, path)
+			}
+			if rec.Code != http.StatusFound || rec.Header().Get("Location") != playURL {
+				t.Fatalf("未预先请求播放信息时应重定向到片源，实际状态 %d", rec.Code)
+			}
+		})
+	}
+}
+
 func TestRedirectSTRMStreamNonLitePanStillRedirectsOriginalURL(t *testing.T) {
 	service := New(Options{})
-	service.rememberSource("ms5", "item-5", "/movie/demo.strm", "https://upstream.example/raw.m3u8")
+	viewer := proxybase.PlaybackViewer(httptest.NewRequest(http.MethodGet, "/?api_key=viewer", nil))
+	service.rememberSource(viewer, "ms5", "item-5", "/movie/demo.strm", "https://upstream.example/raw.m3u8")
 	service.servePlayback = func(w http.ResponseWriter, r *http.Request, req playback.Request, intent playback.Intent) error {
 		t.Fatal("非 LitePan 地址不应进入 playback")
 		return nil
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/Videos/item-5/stream?MediaSourceId=ms5", nil)
+	req := httptest.NewRequest(http.MethodGet, "/Videos/item-5/stream?MediaSourceId=ms5&api_key=viewer", nil)
 	req.Header.Set("User-Agent", "Vidhub/1.0")
 	rec := httptest.NewRecorder()
 
@@ -341,13 +391,14 @@ func TestRedirectSTRMStreamMatchedClientReturnsOriginalDescriptor(t *testing.T) 
 	fileID := "file-infuse-descriptor"
 	litepanURL := fmt.Sprintf("https://litepan.example:8888/api/strm/play/7/%s/t/token/n/demo.mkv", strm.EncodeFileKey(fileID))
 	service := New(Options{})
-	service.rememberSource("ms-infuse", "item-infuse", "/movie/demo.strm", litepanURL)
+	viewer := proxybase.PlaybackViewer(httptest.NewRequest(http.MethodGet, "/?api_key=viewer", nil))
+	service.rememberSource(viewer, "ms-infuse", "item-infuse", "/movie/demo.strm", litepanURL)
 	service.servePlayback = func(w http.ResponseWriter, r *http.Request, req playback.Request, intent playback.Intent) error {
 		t.Fatal("命中的终端读取客户端应先返回 STRM 文本，不应直接进入 playback")
 		return nil
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://media.example:18997/Videos/item-infuse/stream?MediaSourceId=ms-infuse", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://media.example:18997/Videos/item-infuse/stream?MediaSourceId=ms-infuse&api_key=viewer", nil)
 	req.Header.Set("User-Agent", "Infuse-Direct/8.5")
 	req.Header.Set("Range", "bytes=0-")
 	rec := httptest.NewRecorder()
@@ -406,13 +457,14 @@ func TestNormalizeClientKeywords(t *testing.T) {
 
 func TestRedirectSTRMStreamBrokenLitePanURLNoLongerFallsBackTo302(t *testing.T) {
 	service := New(Options{})
-	service.rememberSource("ms6", "item-6", "/movie/demo.strm", "http://127.0.0.1:5211/api/strm/play/broken")
+	viewer := proxybase.PlaybackViewer(httptest.NewRequest(http.MethodGet, "/?api_key=viewer", nil))
+	service.rememberSource(viewer, "ms6", "item-6", "/movie/demo.strm", "http://127.0.0.1:5211/api/strm/play/broken")
 	service.servePlayback = func(w http.ResponseWriter, r *http.Request, req playback.Request, intent playback.Intent) error {
 		t.Fatal("坏 LitePan URL 不应进入 playback")
 		return nil
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/Videos/item-6/stream?MediaSourceId=ms6", nil)
+	req := httptest.NewRequest(http.MethodGet, "/Videos/item-6/stream?MediaSourceId=ms6&api_key=viewer", nil)
 	req.Header.Set("User-Agent", "Vidhub/1.0")
 	rec := httptest.NewRecorder()
 
@@ -433,7 +485,8 @@ func TestRedirectSTRMStreamLitePanURLWithSpacesStillUsesPlayback(t *testing.T) {
 	fileName := "10间敢死队 (2026) [2160p].mkv"
 	litepanURL := fmt.Sprintf("http://127.0.0.1:5211/api/strm/play/7/%s/t/token/n/%s", strm.EncodeFileKey(fileID), url.PathEscape(fileName))
 	service := New(Options{})
-	service.rememberSource("ms8", "item-8", "/movie/demo.strm", litepanURL)
+	viewer := proxybase.PlaybackViewer(httptest.NewRequest(http.MethodGet, "/?api_key=viewer", nil))
+	service.rememberSource(viewer, "ms8", "item-8", "/movie/demo.strm", litepanURL)
 	var gotReq playback.Request
 	var gotIntent playback.Intent
 	service.servePlayback = func(w http.ResponseWriter, r *http.Request, req playback.Request, intent playback.Intent) error {
@@ -443,7 +496,7 @@ func TestRedirectSTRMStreamLitePanURLWithSpacesStillUsesPlayback(t *testing.T) {
 		return nil
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/Videos/item-8/stream?MediaSourceId=ms8", nil)
+	req := httptest.NewRequest(http.MethodGet, "/Videos/item-8/stream?MediaSourceId=ms8&api_key=viewer", nil)
 	rec := httptest.NewRecorder()
 	service.redirectSTRMStream(rec, req, Config{}, strings.TrimPrefix(req.URL.RequestURI(), "/"))
 
@@ -473,5 +526,134 @@ func TestStrmPlayRouteMatchesEscapedUnicodeFilename(t *testing.T) {
 	}
 	if !proxybase.StrmPlayPathRE.MatchString(req.URL.EscapedPath()) {
 		t.Fatalf("编码路径未匹配: %q", req.URL.EscapedPath())
+	}
+}
+
+func TestViewerBoundSource(t *testing.T) {
+	s := New(Options{StrmDir: t.TempDir()})
+	req := httptest.NewRequest(http.MethodGet, "/Items/1/PlaybackInfo?api_key=viewer", nil)
+	viewer := proxybase.PlaybackViewer(req)
+	s.rewriteStrmMediaSource(map[string]any{"Id": "ms1", "Path": "/movie.strm"}, "1", req, Config{}, true)
+	for _, c := range []struct {
+		viewer, media, item string
+		ok                  bool
+	}{
+		{viewer, "ms1", "1", true}, {viewer, "", "1", true}, {"", "ms1", "1", false}, {"other", "ms1", "1", false}, {"other", "", "1", false}, {viewer, "ms1", "2", false}, {viewer, "ms2", "1", false},
+	} {
+		if _, ok := s.lookupCached(c.viewer, c.media, c.item); ok != c.ok {
+			t.Errorf("播放缓存隔离错误 %+v", c)
+		}
+	}
+}
+
+func TestQueryOnlyPlaybackHeaders(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/Videos/42/stream?api_key=viewer", nil)
+	req := httptest.NewRequest(http.MethodGet, "/emby/Users/Me/Items/42", nil)
+	copyPlaybackHeaders(req, r)
+	if req.Header.Get("X-Emby-Token") != "viewer" || proxybase.EmbyClientName(req) != "LitePan" || r.Header.Get("X-Emby-Token") != "" {
+		t.Fatal("未正确转发客户端凭据")
+	}
+}
+
+func TestMultipleVersionsStayIsolated(t *testing.T) {
+	s := New(Options{})
+	for _, id := range []string{"hd", "uhd"} {
+		s.rememberSource("viewer", id, "1", "/"+id+".strm", "https://cdn.example/"+id)
+	}
+	for _, id := range []string{"hd", "uhd"} {
+		src, ok := s.lookupCached("viewer", id, "1")
+		if !ok || src.URL != "https://cdn.example/"+id {
+			t.Fatalf("版本 %s 被覆盖", id)
+		}
+	}
+}
+
+func TestMultiVersionPlaybackAndItemFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, version := range []string{"hd", "uhd"} {
+		if err := os.WriteFile(filepath.Join(dir, version+".strm"), []byte("https://cdn.example/"+version), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const info = `{"Path":"/library/hd.strm","MediaSources":[{"Id":"hd","Path":"/library/hd.strm"},{"Id":"mediasource_uhd","Path":"/library/uhd.strm"}]}`
+	s := New(Options{StrmDir: dir})
+	details := 0
+	s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := info
+		switch r.URL.Path {
+		case "/emby/Items/42/PlaybackInfo":
+		case "/emby/Users/Me/Items/42":
+			details++
+		default:
+			body = "上游"
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	cfg := Config{FnosURL: "http://fnos.test", PathMaps: "/library"}
+	req := httptest.NewRequest(http.MethodPost, "/Items/42/PlaybackInfo?api_key=viewer", nil)
+	req.Header.Set("X-Emby-Token", "viewer")
+	rec := httptest.NewRecorder()
+	s.modifyPlaybackInfo(rec, req, cfg, "Items/42/PlaybackInfo")
+	var payload struct {
+		MediaSources []struct{ DirectStreamURL string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil || len(payload.MediaSources) != 2 {
+		t.Fatalf("播放信息异常：%s", rec.Body.String())
+	}
+	for _, tc := range []struct{ path, want string }{
+		{payload.MediaSources[1].DirectStreamURL, "uhd"},
+		{"/Items/42/Download?api_key=viewer", "hd"},
+		{"/Items/42/File?api_key=viewer&MediaSourceId=uhd", "uhd"},
+		{"/Videos/42/stream?api_key=other&MediaSourceId=uhd", "uhd"},
+		{"/Items/42/Download?api_key=third&MediaSourceId=uhd", "uhd"},
+		{"/Videos/42/stream?api_key=viewer&MediaSourceId=unknown", ""},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		w := httptest.NewRecorder()
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		if itemFilePathRE.MatchString(path) {
+			s.redirectItemFile(w, r, cfg, path)
+		} else {
+			s.redirectSTRMStream(w, r, cfg, path)
+		}
+		if tc.want == "" {
+			if w.Code != http.StatusOK || w.Body.String() != "上游" {
+				t.Error("找不到指定版本时应透传上游")
+			}
+		} else if w.Code != http.StatusFound || w.Header().Get("Location") != "https://cdn.example/"+tc.want {
+			t.Errorf("%s 取流错误：%d %s", tc.path, w.Code, w.Header().Get("Location"))
+		}
+		if tc.path == payload.MediaSources[1].DirectStreamURL && details != 0 {
+			t.Error("取流仅携带相同查询令牌时不应再查详情")
+		}
+	}
+}
+
+func TestPlaybackInfoEarlyResponsePreservesGzip(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		raw    string
+	}{{200, "<html>login</html>"}, {200, "not json"}, {502, "upstream failed"}} {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		if _, err := io.WriteString(gz, tc.raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(tc.status)
+			_, _ = w.Write(buf.Bytes())
+		}))
+		s := New(Options{})
+		req := httptest.NewRequest("GET", "/Items/1/PlaybackInfo", nil)
+		w := httptest.NewRecorder()
+		s.modifyPlaybackInfo(w, req, Config{FnosURL: up.URL}, "Items/1/PlaybackInfo")
+		up.Close()
+		if w.Code != tc.status || w.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(w.Body.Bytes(), buf.Bytes()) {
+			t.Fatalf("压缩响应被改写: %s, %d %v", tc.raw, w.Code, w.Header())
+		}
 	}
 }

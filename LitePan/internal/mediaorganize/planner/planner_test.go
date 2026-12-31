@@ -148,8 +148,9 @@ func TestPlanDoesNotFetchTVSeasonsWhenTMDBIsDisabledOrUnavailable(t *testing.T) 
 			connectionOK := false
 			tmdb := &mockTMDB{connectionOK: &connectionOK}
 			fs := &mockFS{dirs: map[string][]domain.FileItem{
-				"root": {{ID: "show", Name: "钢铁森林 (2026) {tmdb-281392}", IsDir: true}},
-				"show": {{ID: "season1", Name: "Season 01", IsDir: true}},
+				"root":    {{ID: "show", Name: "钢铁森林 (2026) {tmdb-281392}", IsDir: true}},
+				"show":    {{ID: "season1", Name: "Season 01", IsDir: true}, {ID: "special", Name: "番外篇", IsDir: true}},
+				"special": {{ID: "sp01", Name: "钢铁森林.S00E01.mkv"}},
 				"season1": {{
 					ID:   "ep01",
 					Name: "钢铁森林.S01E01.mkv",
@@ -459,8 +460,8 @@ func TestDetectSameWorkDirConflicts(t *testing.T) {
 	planner.DetectSameWorkDirConflicts(p)
 	actions := p.Actions()
 	// 确定性排序：d2 计划内文件更多（a3），应稳定胜出；d1 被并入
-	if actions[0].Status != "skipped" {
-		t.Fatalf("losing dir rename (fewer files) should be skipped, status=%q", actions[0].Status)
+	if actions[0].Status != "skipped" || actions[0].SkipKind != moplan.SkipNormal {
+		t.Fatalf("同作品目录归并应为正常跳过：%+v", actions[0])
 	}
 	if actions[1].Status == "skipped" {
 		t.Fatalf("winning dir rename should not be skipped")
@@ -1086,8 +1087,8 @@ func checkOrganizedTVRename(t *testing.T, tmdb *mockTMDB) {
 		t.Fatalf("want %d skipped files, got %d: %+v", len(files), len(plan.Skipped), plan.Skipped)
 	}
 	for _, item := range plan.Skipped {
-		if item["reason"] != "已整理" {
-			t.Fatalf("skip reason = %v, want 已整理", item["reason"])
+		if item["reason"] != "已整理" || item["skip_kind"] != moplan.SkipNormal {
+			t.Fatalf("已整理应为正常跳过：%+v", item)
 		}
 	}
 }
@@ -1430,8 +1431,8 @@ func TestRenamePlanReportsMissingTMDBForStructuredMovieDir(t *testing.T) {
 	if len(plan.Skipped) != 1 {
 		t.Fatalf("want 1 skipped file, got %+v", plan.Skipped)
 	}
-	if plan.Skipped[0]["reason"] != "未匹配 TMDB" {
-		t.Fatalf("skip reason = %v, want 未匹配 TMDB", plan.Skipped[0]["reason"])
+	if plan.Skipped[0]["reason"] != "未匹配 TMDB" || plan.Skipped[0]["skip_kind"] != moplan.SkipAbnormal {
+		t.Fatalf("未匹配 TMDB 应列为需关注：%+v", plan.Skipped[0])
 	}
 }
 
@@ -1642,8 +1643,11 @@ func TestMovePlanSkipsAlreadyOrganizedTVFileWhenTargetExists(t *testing.T) {
 		t.Fatalf("expected file move action, actions=%+v", plan.Actions)
 	}
 	fileAction := plan.Actions[fileIdx]
-	if fileAction.Status != "skipped" {
+	if fileAction.Status != "skipped" || fileAction.SkipKind != moplan.SkipNormal {
 		t.Fatalf("expected target conflict skip, status=%q action=%+v", fileAction.Status, fileAction)
+	}
+	if len(plan.Skipped) != 1 || plan.Skipped[0]["skip_kind"] != fileAction.SkipKind {
+		t.Fatalf("同名文件的跳过记录应与动作分类一致：%+v", plan.Skipped)
 	}
 	if !strings.Contains(fileAction.Error, "目标已存在同名") {
 		t.Fatalf("unexpected skip error: %q", fileAction.Error)
@@ -1717,7 +1721,7 @@ func TestMovePlanAllowsOverwritingOnlyFiles(t *testing.T) {
 				t.Fatalf("新计划不应保存预览中的覆盖目标 ID：%+v", fileAction)
 			}
 			if tc.isDir {
-				if fileAction.Status != "skipped" || !strings.Contains(fileAction.Error, "同名目录") {
+				if fileAction.Status != "skipped" || fileAction.SkipKind != moplan.SkipAbnormal || !strings.Contains(fileAction.Error, "同名目录") {
 					t.Fatalf("预览应跳过同名目录：%+v", fileAction)
 				}
 				return
@@ -2108,9 +2112,21 @@ func TestRenamePlanDeletesEmptyCollectionContainerAfterFlatten(t *testing.T) {
 	hasFlatten := false
 	hasCatDelete := false
 	for _, a := range plan.Actions {
-		if a.Kind == moplan.ActionKindRelocate {
-			if flat, _ := a.Metadata["flatten_collection_dir"].(bool); flat {
-				hasFlatten = true
+		if flat, _ := a.Metadata["flatten_collection_dir"].(bool); flat {
+			if a.Kind != moplan.ActionKindEnsureDir || a.TargetParentID != "show" {
+				t.Fatalf("跨目录季目录必须先建目标 %v", a)
+			}
+			hasFlatten = true
+			for _, id := range []string{"e1", "e2"} {
+				moved := false
+				for _, file := range plan.Actions {
+					if file.SourceID == id && file.TargetParentID == "ref:"+a.ID {
+						moved = true
+					}
+				}
+				if !moved {
+					t.Fatalf("未规划分集搬运 %s %+v", id, plan.Actions)
+				}
 			}
 		}
 		if a.Kind == moplan.ActionKindDeleteEmptyDir && a.SourceID == "cat" {
@@ -2345,19 +2361,21 @@ func TestQuickRenameIncludesSelectedTVWork(t *testing.T) {
 	}
 }
 
-func TestQuickOrganizeRecognizesShowWithNumberedEpisodes(t *testing.T) {
+func TestOrganizeRecognizesShowWithNumberedEpisodes(t *testing.T) {
 	for _, tc := range []struct {
 		name, source, parent, action, target string
 	}{
 		{name: "上级目录任务", source: "inbox", action: "rename"},
-		{name: "右键整理上级目录", source: "inbox", parent: "root", action: "rename"},
+		{name: "后台原地整理作品", source: "show", action: "rename"},
+		{name: "后台移动整理作品", source: "show", action: "move", target: "library"},
+		{name: "右键整理上级目录", source: "inbox", parent: "0", action: "rename"},
 		{name: "右键原地整理作品", source: "show", parent: "inbox", action: "rename"},
 		{name: "右键移动整理作品", source: "show", parent: "inbox", action: "move", target: "library"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := &stalePlanFS{
 				mockFS: mockFS{dirs: map[string][]domain.FileItem{
-					"root":  {{ID: "inbox", Name: "转存待整理", IsDir: true}},
+					"0":     {{ID: "inbox", Name: "转存待整理", IsDir: true}},
 					"inbox": {{ID: "show", Name: "后会友期", IsDir: true}, {ID: "sibling", Name: "其他作品", IsDir: true}},
 					"show":  {{ID: "ep1", Name: "第01期.mkv"}, {ID: "ep2", Name: "第02期.mkv"}, {ID: "ep3", Name: "第03期.mkv"}},
 				}},
@@ -2374,6 +2392,9 @@ func TestQuickOrganizeRecognizesShowWithNumberedEpisodes(t *testing.T) {
 				"target_directory": "/" + tc.source, "target_directory_id": tc.source,
 				"target_root": "/library", "target_root_id": tc.target,
 				"action_type": tc.action, "media_type": "auto", "rename_marker": "off", "use_tmdb": true, "recursive": true,
+			}
+			if tc.source == "show" {
+				cfg["target_directory"] = "/转存待整理/后会友期"
 			}
 			if tc.parent != "" {
 				data, err := json.Marshal(cfg)
@@ -2397,7 +2418,7 @@ func TestQuickOrganizeRecognizesShowWithNumberedEpisodes(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.source == "show" && fs.refreshes["sibling"] != 0 {
-				t.Fatalf("右键整理作品时不应扫描同级作品：%v", fs.refreshes)
+				t.Fatalf("整理作品时不应扫描同级作品：%v", fs.refreshes)
 			}
 			for episode := 1; episode <= 3; episode++ {
 				id := fmt.Sprintf("ep%d", episode)
@@ -2417,5 +2438,115 @@ func TestQuickOrganizeRecognizesShowWithNumberedEpisodes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSelectedWorkParentChanged(t *testing.T) {
+	fs := &mockFS{dirs: map[string][]domain.FileItem{
+		"0":       {{ID: "library", Name: "新目录", IsDir: true}},
+		"library": {{ID: "show", Name: "一人之下 (2016)", IsDir: true}},
+		"show":    {{ID: "ep", Name: "一人之下.S01E01.mp4"}},
+	}}
+	cfg := planner.TaskConfig{TargetDirectory: "/原目录/一人之下 (2016)/", TargetDirectoryID: "show",
+		TargetRootID: "dst", ActionType: "move"}
+	build := func() (*moplan.Plan, error) {
+		return planner.New(t.Context(), fs, 1, cfg, nil, "selected", nil, nil, nil, nil).Build()
+	}
+	plan, err := build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range plan.Actions {
+		if a.SourceID == "show" {
+			t.Fatalf("移动模式不应操作所选目录本身：%+v", a)
+		}
+		if a.SourceID == "ep" && a.SourceParentID == "show" && a.TargetName == "一人之下 (2016) S01E01.mp4" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应按所选目录 ID 整理剧集：%+v", plan.Actions)
+	}
+	cfg.ActionType = "rename"
+	if _, err := build(); err == nil {
+		t.Fatal("改名时必须先确认所选目录的上级")
+	}
+	cfg.ActionType, cfg.SourceParentID = "move", "wrong"
+	if _, err := build(); err == nil {
+		t.Fatal("不能忽略右键选择的上级 ID 不匹配")
+	}
+}
+
+func TestSelectedShowPromotesMovieToSibling(t *testing.T) {
+	fs := &mockFS{dirs: map[string][]domain.FileItem{
+		"0":       {{ID: "library", Name: "测试专用", IsDir: true}},
+		"library": {{ID: "show", Name: "一人之下", IsDir: true}},
+		"show": {
+			{ID: "collection", Name: "前五季+番外+剧场版", IsDir: true},
+			{ID: "a", Name: "01 4K.mp4"}, {ID: "b", Name: "02 4K.mp4"}, {ID: "c", Name: "03 4K.mp4"},
+		},
+		"collection": {
+			{ID: "s1", Name: "第1季（2016）4K", IsDir: true},
+			{ID: "s2", Name: "第2季（2017）4K", IsDir: true},
+			{ID: "movie", Name: "锈铁重现（2024）4K", IsDir: true},
+		},
+		"s1":    {{ID: "ep1", Name: "01.mp4"}},
+		"s2":    {{ID: "ep2", Name: "01.mp4"}},
+		"movie": {{ID: "film", Name: "4K.mp4"}},
+	}}
+	for _, tc := range []struct{ parent, filename string }{
+		{"", "4K.mp4"}, {"library", "4K.mp4"},
+		{"", "锈铁重现 (2024).mp4"}, {"library", "锈铁重现 (2024).mp4"},
+	} {
+		parent := tc.parent
+		fs.dirs["movie"][0].Name = tc.filename
+		cfg := planner.TaskConfig{TargetDirectory: "/测试专用/一人之下/", TargetDirectoryID: "show",
+			SourceParentID: parent, ActionType: "rename", RenameMarker: "off"}
+		plan, err := planner.New(t.Context(), fs, 1, cfg, nil, "series", nil, nil, nil, nil).Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var movieRef, filmTarget string
+		for _, a := range plan.Actions {
+			switch a.SourceID {
+			case "movie":
+				if a.Kind == moplan.ActionKindEnsureDir && a.TargetParentID == "library" {
+					movieRef = "ref:" + a.ID
+				}
+			case "film":
+				filmTarget = a.TargetParentID
+			case "a", "b", "c", "library":
+				t.Fatalf("不应处理散集或上级目录：%+v", a)
+			}
+		}
+		if movieRef == "" || filmTarget != movieRef || len(plan.Skipped) != 3 {
+			t.Fatalf("上级 ID=%q，文件=%q，电影目标=%q，文件落点=%q，跳过=%v", parent, tc.filename, movieRef, filmTarget, plan.Skipped)
+		}
+	}
+}
+
+func TestWholeMoveRequiresOneWorkPerSource(t *testing.T) {
+	fs := &mockFS{dirs: map[string][]domain.FileItem{
+		"root":  {{ID: "mixed", Name: "待看", IsDir: true}},
+		"mixed": {{ID: "a", Name: "流浪地球 (2019).mkv"}, {ID: "b", Name: "无间道 (2002).mkv"}},
+		"dst":   {},
+	}}
+	p := planner.New(t.Context(), fs, 1, planner.TaskConfig{TargetDirectoryID: "root", TargetRootID: "dst", ActionType: "move", MediaType: "movie", Recursive: true}, planner.Settings{}, "mixed", nil, func(string) {}, nil, func() error { return nil })
+	plan, err := p.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := map[string]bool{}
+	for _, a := range plan.Actions {
+		if a.Kind == moplan.ActionKindMoveAndRenameDir && a.SourceID == "mixed" {
+			t.Fatal("多个作品不能整体搬运")
+		}
+		if a.Kind == moplan.ActionKindRelocate {
+			targets[a.TargetParentID] = true
+		}
+	}
+	if len(targets) != 2 {
+		t.Fatalf("应分别搬运两部电影 %+v", plan.Actions)
 	}
 }

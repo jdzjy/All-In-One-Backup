@@ -4,11 +4,10 @@ import "@/styles/base.css";
 import "@/styles/buttons.css";
 import "./page.css";
 import CoverExtractPage from "./CoverExtractPage.vue";
-import { notifyHostHeight, notifyHostReady } from "./bridge";
+import { notifyHostHeight, notifyHostReady } from "../../../internal/bridge";
 
 const params = new URLSearchParams(window.location.search);
 document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
-document.documentElement.dataset.skin = params.get("skin") === "brutal" ? "brutal" : "default";
 
 function setHostViewportHeight(height: number) {
   if (!Number.isFinite(height) || height <= 0) return;

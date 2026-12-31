@@ -10,8 +10,9 @@ import {
   type EmbyConfig,
   type EmbyConfigUpdate,
 } from "@/api/emby";
-import { fetchFnosConfig, saveFnosConfig, saveFnosManagement, testFnosConfig, testFnosManagement } from "@/api/fnos";
+import { type FnosConfig, fetchFnosConfig, saveFnosConfig, saveFnosManagement, testFnosConfig, testFnosManagement } from "@/api/fnos";
 import { confirm } from "@/composables/useConfirm";
+import { useSettingsLoad } from "@/composables/useSettingsLoad";
 import { copyTextToClipboard, toast } from "@/composables/useToast";
 import AppButton from "@/components/base/AppButton.vue";
 import AppModal from "@/components/base/AppModal.vue";
@@ -25,6 +26,7 @@ function matches(title: string) {
 }
 
 /* ── Emby 多配置 ── */
+const { loading: embyLoading, loaded: embyLoaded, runLoad: runEmbyLoad } = useSettingsLoad();
 const embyConfigs = ref<EmbyConfig[]>([]);
 const embyEnabled = ref(false);
 const embyOpen = ref(false);
@@ -251,8 +253,10 @@ async function setEmbyEnabled(enabled: boolean) {
 }
 
 /* ── 飞牛影视（单配置，列表结构） ── */
+const { loading: fnosLoading, loaded: fnosLoaded, runLoad: runFnosLoad } = useSettingsLoad();
 const fnosEnabled = ref(false);
 const fnosRunning = ref(false);
+const fnosStatus = computed(() => fnosRunning.value ? "运行中" : fnosEnabled.value ? "待监听" : "未启用");
 const fnosOpen = ref(false);
 const fnosSaving = ref(false);
 const fnosTesting = ref(false);
@@ -264,7 +268,7 @@ const fnosManagementTesting = ref(false);
 const fnosManagementReady = ref(false);
 const fnosPasswordMask = "********";
 const fnosManagement = reactive({ username: "", password: "" });
-const fnosForm = reactive<Record<string, string>>({
+const fnosForm = reactive({
   name: "飞牛影视",
   fnos_url: "",
   strm_path_maps: "",
@@ -272,33 +276,33 @@ const fnosForm = reactive<Record<string, string>>({
   direct_strm_clients: "Infuse",
 });
 
-function applyFnos(config: {
-  enabled?: boolean;
-  name?: string;
-  fnos_url?: string;
-  proxy_port?: string;
-  strm_path_maps?: string;
-  direct_strm_clients?: string;
-  proxy_url?: string;
-  running?: boolean;
-  last_error?: string;
-  admin_username?: string;
-  management_ready?: boolean;
-}) {
+const savedFnosForm = { ...fnosForm };
+
+function applyFnosManagement(config: FnosConfig) {
+  fnosManagementReady.value = config.management_ready;
+  fnosManagement.username = config.admin_username || "";
+  fnosManagement.password = config.management_ready ? fnosPasswordMask : "";
+}
+
+function applyFnos(config: FnosConfig) {
   fnosEnabled.value = Boolean(config.enabled);
   fnosRunning.value = Boolean(config.running);
   fnosProxyURL.value = config.proxy_url || "";
   fnosLastError.value = config.last_error || "";
-  fnosManagementReady.value = Boolean(config.management_ready);
-  fnosManagement.username = config.admin_username || "";
-  fnosManagement.password = fnosManagementReady.value ? fnosPasswordMask : "";
-  Object.assign(fnosForm, {
+  applyFnosManagement(config);
+  Object.assign(savedFnosForm, {
     name: config.name || "飞牛影视",
     fnos_url: config.fnos_url || "",
     strm_path_maps: config.strm_path_maps || "",
     proxy_port: config.proxy_port || "",
     direct_strm_clients: config.direct_strm_clients || "",
   });
+  Object.assign(fnosForm, savedFnosForm);
+}
+
+function cancelFnos() {
+  Object.assign(fnosForm, savedFnosForm);
+  fnosOpen.value = false;
 }
 
 async function testManagement() {
@@ -323,7 +327,7 @@ async function saveManagement() {
       username: fnosManagement.username,
       password: fnosManagement.password === fnosPasswordMask ? "" : fnosManagement.password,
     });
-    applyFnos(saved);
+    applyFnosManagement(saved);
     fnosManagementOpen.value = false;
     toast.success(saved.management_ready ? "飞牛影视管理权限已保存" : "飞牛影视管理权限已清除");
   } catch (error) {
@@ -382,11 +386,7 @@ async function saveFnos() {
   try {
     const saved = await saveFnosConfig({
       enabled: fnosEnabled.value,
-      name: fnosForm.name,
-      fnos_url: fnosForm.fnos_url,
-      proxy_port: fnosForm.proxy_port,
-      strm_path_maps: fnosForm.strm_path_maps,
-      direct_strm_clients: fnosForm.direct_strm_clients,
+      ...fnosForm,
     });
     applyFnos(saved);
     toast.success("飞牛影视反代配置已保存");
@@ -403,11 +403,7 @@ async function testFnos() {
   try {
     await testFnosConfig({
       enabled: fnosEnabled.value,
-      name: fnosForm.name,
-      fnos_url: fnosForm.fnos_url,
-      proxy_port: fnosForm.proxy_port,
-      strm_path_maps: fnosForm.strm_path_maps,
-      direct_strm_clients: fnosForm.direct_strm_clients,
+      ...fnosForm,
     });
     toast.success("飞牛影视连接成功");
   } catch (error) {
@@ -421,14 +417,7 @@ async function setFnosEnabled(enabled: boolean) {
   if (fnosSaving.value) return;
   fnosSaving.value = true;
   try {
-    const saved = await saveFnosConfig({
-      enabled,
-      name: fnosForm.name,
-      fnos_url: fnosForm.fnos_url,
-      proxy_port: fnosForm.proxy_port,
-      strm_path_maps: fnosForm.strm_path_maps,
-      direct_strm_clients: fnosForm.direct_strm_clients,
-    });
+    const saved = await saveFnosConfig({ ...savedFnosForm, enabled });
     applyFnos(saved);
     toast.success(enabled ? "飞牛影视反代已启用" : "飞牛影视反代已停用");
   } catch (error) {
@@ -460,16 +449,20 @@ async function copyEndpoint(proxyURL: string, port: string, running: boolean) {
   await copyTextToClipboard(endpoint, { successMessage: "已复制反代地址", errorMessage: "复制失败" });
 }
 
-onMounted(async () => {
-  try {
-    const [emby, fnos] = await Promise.all([fetchEmbyConfigs(), fetchFnosConfig()]);
-    embyEnabled.value = Boolean(emby.enabled);
+function loadEmby() {
+  return runEmbyLoad(async () => {
+    const emby = await fetchEmbyConfigs();
+    embyEnabled.value = emby.enabled;
     embyConfigs.value = emby.items || [];
-    applyFnos(fnos);
-  } catch (error) {
-    toast.error(getApiErrorMessage(error, "加载反代配置失败"));
-  }
-});
+  }, "加载 Emby/Jellyfin 配置失败");
+}
+
+function loadFnos() {
+  return runFnosLoad(async () => applyFnos(await fetchFnosConfig()), "加载飞牛影视配置失败");
+}
+
+onMounted(loadEmby);
+onMounted(loadFnos);
 </script>
 
 <template>
@@ -482,15 +475,16 @@ onMounted(async () => {
       logo-src="/logos/emby.png"
       logo-fit="contain"
       logo-alt="Emby/Jellyfin"
-      :stat-value="embyConfigs.length"
-      :stat-label="`个配置 · ${embyRunning} 个运行`"
+      :stat-value="embyLoaded ? embyConfigs.length : embyLoading ? '—' : '读取失败'"
+      :stat-label="embyLoaded ? `个配置 · ${embyRunning} 个运行` : ''"
     >
       <template #toggle>
-        <button class="check-toggle" type="button" :class="{ on: embyEnabled }" :disabled="embySaving" title="启用 / 停用" @click="setEmbyEnabled(!embyEnabled)"><svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+        <button class="check-toggle" type="button" :class="{ on: embyEnabled }" :disabled="!embyLoaded || embySaving" title="启用 / 停用" @click="setEmbyEnabled(!embyEnabled)"><svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
       </template>
       将 Emby/Jellyfin 的 STRM 播放请求转换为网盘 302 直链，避免媒体流量经过媒体服务器中转。
       <template #actions>
-        <AppButton size="sm" variant="secondary" @click="openEmby">配置反代</AppButton>
+        <AppButton v-if="embyLoaded" size="sm" variant="secondary" @click="openEmby">配置反代</AppButton>
+        <AppButton v-else size="sm" :disabled="embyLoading" @click="loadEmby">{{ embyLoading ? "加载中…" : "重试" }}</AppButton>
       </template>
     </ToolCard>
 
@@ -501,14 +495,15 @@ onMounted(async () => {
       logo-src="/logos/fnmovie.png"
       logo-fit="contain"
       logo-alt="飞牛影视"
-      :stat-value="fnosRunning ? '运行中' : fnosEnabled ? '待监听' : '未启用'"
+      :stat-value="fnosLoaded ? fnosStatus : fnosLoading ? '—' : '读取失败'"
     >
       <template #toggle>
-        <button class="check-toggle" type="button" :class="{ on: fnosEnabled }" :disabled="fnosSaving" title="启用 / 停用" @click="setFnosEnabled(!fnosEnabled)"><svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+        <button class="check-toggle" type="button" :class="{ on: fnosEnabled }" :disabled="!fnosLoaded || fnosSaving" title="启用 / 停用" @click="setFnosEnabled(!fnosEnabled)"><svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
       </template>
       解决Vidhub、Senplayer、爆米花等第三方播放器添加飞牛影视源后，无法播放STRM的问题。
       <template #actions>
-        <AppButton size="sm" variant="secondary" @click="fnosOpen = true">配置反代</AppButton>
+        <AppButton v-if="fnosLoaded" size="sm" variant="secondary" @click="fnosOpen = true">配置反代</AppButton>
+        <AppButton v-else size="sm" :disabled="fnosLoading" @click="loadFnos">{{ fnosLoading ? "加载中…" : "重试" }}</AppButton>
       </template>
     </ToolCard>
 
@@ -564,7 +559,7 @@ onMounted(async () => {
       @test="testFnos"
       @copy="copyEndpoint(fnosProxyURL, fnosForm.proxy_port, fnosRunning)"
       @save="saveFnos"
-      @cancel="fnosOpen = false"
+      @cancel="cancelFnos"
     >
       <template #footer-actions>
         <AppButton variant="secondary" @click="fnosManagementOpen = true">

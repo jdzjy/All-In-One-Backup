@@ -335,6 +335,19 @@ func TestLocalFileRespectsIfRange(t *testing.T) {
 	}
 }
 
+func TestLocalFileUnsatisfiableRange(t *testing.T) {
+	for _, header := range []string{"bytes=10-", "bytes=20-25", "bytes=5-3"} {
+		r := httptest.NewRequest(http.MethodGet, "/movie.bin", nil)
+		r.Header.Set("Range", header)
+		w := httptest.NewRecorder()
+		serveContent(w, r, strings.NewReader("0123456789"), "", "movie.bin", 10, time.Time{})
+		if w.Code != http.StatusRequestedRangeNotSatisfiable || w.Header().Get("Content-Range") != "bytes */10" ||
+			w.Header().Get("Content-Length") == "10" || w.Body.Len() != 0 {
+			t.Fatalf("本地文件 %s 返回 %d %v，响应体长度 %d", header, w.Code, w.Header(), w.Body.Len())
+		}
+	}
+}
+
 func TestLocalFileUsesLiveModTimeForIfRange(t *testing.T) {
 	localPath := filepath.Join(t.TempDir(), "movie.bin")
 	oldMod := time.Date(2026, 12, 22, 2, 0, 0, 0, time.UTC)
@@ -379,5 +392,24 @@ func TestStableETagUsesSubsecondModTimeAndWeakWithoutVersion(t *testing.T) {
 	req.Header.Set("If-Range", noVersion)
 	if ifRangeMatches(req, noVersion, time.Time{}) {
 		t.Fatal("无法验证版本时不应接受 If-Range 续传")
+	}
+}
+
+func TestKnownSizeBreakAbortsCommittedResponse(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
+	defer up.Close()
+	s := &Service{clientHTTP1: up.Client()}
+	for _, value := range []string{"", "bytes=1-5", "bytes=0-1,4-5"} {
+		t.Run(value, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.Header.Set("Range", value)
+			w := httptest.NewRecorder()
+			defer func() {
+				if got := recover(); got != http.ErrAbortHandler {
+					t.Fatalf("已提交的响应未中断 %v", got)
+				}
+			}()
+			_ = s.serveStream(w, req, Request{AccountID: 1, FileID: "f"}, Resolved{Link: domain.DownloadInfo{URL: up.URL, Size: 8}}, "f", "test", Intent{})
+		})
 	}
 }

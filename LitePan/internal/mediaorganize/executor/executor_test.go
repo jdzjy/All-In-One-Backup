@@ -149,18 +149,19 @@ func TestApplyRechecksOverwriteTargetsAgainstLatestDirectory(t *testing.T) {
 		recheck     []domain.FileItem
 		recheckErr  error
 		wantStatus  string
+		wantSkip    string
 		wantDeleted []string
 		wantKept    []domain.FileItem
 	}{
 		{name: "预览中的目标已改名", overwrite: true, initial: []domain.FileItem{renamedTarget}, wantStatus: "done", wantKept: []domain.FileItem{renamedTarget}},
-		{name: "预览后新同名且未开启覆盖", initial: []domain.FileItem{renamedTarget, newTarget}, wantStatus: "skipped", wantKept: []domain.FileItem{renamedTarget, newTarget}},
+		{name: "预览后新同名且未开启覆盖", initial: []domain.FileItem{renamedTarget, newTarget}, wantStatus: "skipped", wantSkip: moplan.SkipNormal, wantKept: []domain.FileItem{renamedTarget, newTarget}},
 		{name: "预览后新同名且开启覆盖", overwrite: true, initial: []domain.FileItem{renamedTarget, newTarget}, wantStatus: "done", wantDeleted: []string{newTarget.ID}, wantKept: []domain.FileItem{renamedTarget}},
-		{name: "开启覆盖仍保留同名目录", overwrite: true, initial: []domain.FileItem{targetDirectory}, wantStatus: "skipped", wantKept: []domain.FileItem{targetDirectory}},
-		{name: "同名目录和文件并存时跳过", overwrite: true, initial: []domain.FileItem{targetDirectory, newTarget}, wantStatus: "skipped", wantKept: []domain.FileItem{targetDirectory, newTarget}},
+		{name: "开启覆盖仍保留同名目录", overwrite: true, initial: []domain.FileItem{targetDirectory}, wantStatus: "skipped", wantSkip: moplan.SkipAbnormal, wantKept: []domain.FileItem{targetDirectory}},
+		{name: "同名目录和文件并存时跳过", overwrite: true, initial: []domain.FileItem{targetDirectory, newTarget}, wantStatus: "skipped", wantSkip: moplan.SkipAbnormal, wantKept: []domain.FileItem{targetDirectory, newTarget}},
 		{name: "复核时旧目标已改名", overwrite: true, initial: []domain.FileItem{oldTarget}, recheck: []domain.FileItem{renamedTarget}, wantStatus: "done", wantKept: []domain.FileItem{renamedTarget}},
 		{name: "复核时旧目标已删除", overwrite: true, initial: []domain.FileItem{oldTarget}, recheck: []domain.FileItem{}, wantStatus: "done"},
-		{name: "复核时同名对象已更换", overwrite: true, initial: []domain.FileItem{oldTarget}, recheck: []domain.FileItem{renamedTarget, newTarget}, wantStatus: "skipped", wantKept: []domain.FileItem{renamedTarget, newTarget}},
-		{name: "复核时路径 ID 不变但视频已变为目录", overwrite: true, initial: []domain.FileItem{oldTarget}, recheck: []domain.FileItem{targetDirectory}, wantStatus: "skipped", wantKept: []domain.FileItem{targetDirectory}},
+		{name: "复核时同名对象已更换", overwrite: true, initial: []domain.FileItem{oldTarget}, recheck: []domain.FileItem{renamedTarget, newTarget}, wantStatus: "skipped", wantSkip: moplan.SkipAbnormal, wantKept: []domain.FileItem{renamedTarget, newTarget}},
+		{name: "复核时路径 ID 不变但视频已变为目录", overwrite: true, initial: []domain.FileItem{oldTarget}, recheck: []domain.FileItem{targetDirectory}, wantStatus: "skipped", wantSkip: moplan.SkipAbnormal, wantKept: []domain.FileItem{targetDirectory}},
 		{name: "复核失败", overwrite: true, initial: []domain.FileItem{oldTarget}, recheckErr: fmt.Errorf("模拟目录读取失败"), wantStatus: "failed", wantKept: []domain.FileItem{oldTarget}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,8 +183,8 @@ func TestApplyRechecksOverwriteTargetsAgainstLatestDirectory(t *testing.T) {
 			if _, err := executor.New(t.Context(), fs, plan, 1, tc.overwrite, nil, nil).Apply(); err != nil {
 				t.Fatal(err)
 			}
-			if got := plan.Actions[0]; got.Status != tc.wantStatus || got.ExecutedAt == "" {
-				t.Fatalf("执行结果=%+v，期望状态=%s", got, tc.wantStatus)
+			if got := plan.Actions[0]; got.Status != tc.wantStatus || got.SkipKind != tc.wantSkip || got.ExecutedAt == "" {
+				t.Fatalf("执行结果=%+v，期望状态=%s，跳过类别=%s", got, tc.wantStatus, tc.wantSkip)
 			}
 			if !slices.Equal(fs.deleted, tc.wantDeleted) {
 				t.Fatalf("删除=%v，期望=%v", fs.deleted, tc.wantDeleted)
@@ -212,6 +213,9 @@ func TestApplyKeepsFirstClaimOnSameTargetName(t *testing.T) {
 	}
 	if first, second := plan.Actions[0], plan.Actions[1]; first.Status != "skipped" || first.Error != "已是目标名" || second.Status != "skipped" || !strings.Contains(second.Error, "另一项也将生成同名") {
 		t.Fatalf("源文件应保留并占用目标名：%+v", plan.Actions)
+	}
+	if plan.Actions[0].SkipKind != moplan.SkipNormal || plan.Actions[1].SkipKind != moplan.SkipAbnormal {
+		t.Fatalf("已就位与争用目标名需分开统计：%+v", plan.Actions)
 	}
 	if len(fs.deleted) != 0 || len(fs.dirs["root"]) != 2 || fs.dirs["root"][1].Name != "old.mkv" {
 		t.Fatalf("同名冲突时不应删除或重命名：删除=%v，文件=%+v", fs.deleted, fs.dirs["root"])
@@ -1124,7 +1128,9 @@ func TestApplyRechecksSourceAndConflictAfterMove(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, keepDir                     string
 		targetIsDir, replaceTarget, replaceSource bool
+		noOverwrite                               bool
 	}{
+		{name: "移动后新同名且未开启覆盖", status: "skipped", noOverwrite: true},
 		{name: "移动后出现同名目录", status: "skipped", keepDir: targetID, targetIsDir: true},
 		{name: "清单缓存后目标变为目录", status: "skipped", keepDir: targetID, replaceTarget: true},
 		{name: "移动后源文件变为目录", status: "failed", keepDir: movedSource, replaceSource: true},
@@ -1162,11 +1168,20 @@ func TestApplyRechecksSourceAndConflictAfterMove(t *testing.T) {
 				{ID: "a", Kind: moplan.ActionKindRelocate, SourceID: "/src/a.mkv", SourceName: "a.mkv", SourceParentID: sourceDir, TargetParentID: targetDir, TargetName: "a.mkv"},
 				{ID: "b", Kind: moplan.ActionKindRelocate, SourceID: "/src/b.mkv", SourceName: "b.mkv", SourceParentID: sourceDir, TargetParentID: targetDir, TargetName: "new-b.mkv"},
 			}}
-			if _, err := executor.New(t.Context(), fs, plan, 1, true, log, nil).Apply(); err != nil {
+			if _, err := executor.New(t.Context(), fs, plan, 1, !tc.noOverwrite, log, nil).Apply(); err != nil {
 				t.Fatal(err)
 			}
 			if first, action := plan.Actions[0], plan.Actions[1]; first.Status != "done" || action.Status != tc.status {
 				t.Fatalf("移动后整理状态异常：%+v", plan.Actions)
+			}
+			if tc.noOverwrite {
+				if plan.Actions[1].SkipKind != moplan.SkipNormal || len(fs.deleted) != 0 || len(fs.dirs[targetDir]) != 3 {
+					t.Fatalf("未开启覆盖应正常跳过并保留文件：%+v，目标=%+v", plan.Actions[1], fs.dirs[targetDir])
+				}
+				return
+			}
+			if tc.status == "skipped" && plan.Actions[1].SkipKind != moplan.SkipAbnormal {
+				t.Fatalf("同名目录冲突应列为需关注：%+v", plan.Actions[1])
 			}
 			if tc.keepDir == "" {
 				if !slices.Equal(fs.deleted, []string{targetID}) || len(fs.dirs[targetDir]) != 2 || fs.dirs[targetDir][1].Name != "new-b.mkv" {
@@ -1198,7 +1213,7 @@ func TestApplyDoesNotOverwriteAnotherPlannedSource(t *testing.T) {
 			if _, err := executor.New(t.Context(), fs, plan, 1, true, nil, nil).Apply(); err != nil {
 				t.Fatal(err)
 			}
-			if a, b := plan.Actions[0], plan.Actions[1]; a.Status != "skipped" || !strings.Contains(a.Error, "源文件") || b.Status != "done" {
+			if a, b := plan.Actions[0], plan.Actions[1]; a.Status != "skipped" || a.SkipKind != moplan.SkipAbnormal || !strings.Contains(a.Error, "源文件") || b.Status != "done" {
 				t.Fatalf("应跳过冲突项并继续整理另一源文件：%+v", plan.Actions)
 			}
 			items := fs.dirs[tc.targetDir]
@@ -1284,5 +1299,188 @@ func TestOverwriteDoesNotInferMoveWhenSourceUnreadable(t *testing.T) {
 	}
 	if plan.Actions[0].Status != "failed" || len(fs.deleted) != 0 || fs.moveCalls != 0 || len(fs.dirs["target"]) != 2 {
 		t.Fatalf("源目录不可读时应保留目标两份文件：%+v，%v", plan.Actions, fs.dirs)
+	}
+}
+
+type failWholeMoveSourceReadFS struct {
+	*simulatedFS
+	failParentID string
+}
+
+func (m *failWholeMoveSourceReadFS) MoveFiles(context.Context, int64, []string, string, string) error {
+	return errors.New("移动被拒绝")
+}
+
+func (m *failWholeMoveSourceReadFS) List(ctx context.Context, accountID int64, parentID string, force bool) ([]domain.FileItem, error) {
+	if parentID == m.failParentID {
+		return nil, errors.New("源父目录不可读")
+	}
+	return m.simulatedFS.List(ctx, accountID, parentID, force)
+}
+
+func TestWholeDirMoveFailureDoesNotClaimExistingTargetDir(t *testing.T) {
+	t.Run("path_id_conflict", func(t *testing.T) {
+		fs := &rejectedMoveFS{&simulatedFS{dirs: map[string][]domain.FileItem{
+			"/src":     {{ID: "/src/下载包", Name: "下载包", IsDir: true}},
+			"/src/下载包": {{ID: "/src/下载包/movie.mkv", Name: "movie.mkv"}},
+			"/dst":     {{ID: "/dst/下载包", Name: "下载包", IsDir: true}},
+			"/dst/下载包": {{ID: "/dst/下载包/keep.txt", Name: "keep.txt"}},
+		}}}
+		plan := &moplan.Plan{Actions: []moplan.PlanAction{
+			{
+				ID: "a1", Kind: moplan.ActionKindMoveAndRenameDir,
+				SourceID: "/src/下载包", SourceName: "下载包", SourceParentID: "/src",
+				TargetParentID: "/dst", TargetName: "下载包 (2019)",
+				Metadata: map[string]any{"is_work_dir": true, "whole_dir_optimization": true},
+			},
+			{
+				ID: "a2", Kind: moplan.ActionKindRelocate,
+				SourceID: "/src/下载包/movie.mkv", SourceName: "movie.mkv", SourceParentID: "/src/下载包",
+				TargetParentID: "ref:a1", TargetName: "movie.mkv",
+			},
+		}}
+		if _, err := executor.New(t.Context(), fs, plan, 1, false, nil, nil).Apply(); err != nil {
+			t.Fatal(err)
+		}
+		if plan.Actions[0].Status != "failed" {
+			t.Fatalf("路径型移动失败不应判成功：%+v", plan.Actions[0])
+		}
+		if len(fs.dirs["/dst"]) != 1 || fs.dirs["/dst"][0].Name != "下载包" || fs.dirs["/dst"][0].ID != "/dst/下载包" {
+			t.Fatalf("目标原有目录不应被改名：%v", fs.dirs["/dst"])
+		}
+		if len(fs.dirs["/src"]) != 1 || fs.dirs["/src"][0].Name != "下载包" {
+			t.Fatalf("源目录应保持不动：%v", fs.dirs["/src"])
+		}
+	})
+
+	t.Run("stable_id_same_name_conflict", func(t *testing.T) {
+		fs := &rejectedMoveFS{&simulatedFS{dirs: map[string][]domain.FileItem{
+			"src_parent": {{ID: "src_dir", Name: "下载包", IsDir: true}},
+			"src_dir":    {{ID: "f1", Name: "movie.mkv"}},
+			"dst_parent": {{ID: "existing_dir", Name: "下载包", IsDir: true}},
+		}}}
+		plan := &moplan.Plan{Actions: []moplan.PlanAction{
+			{
+				ID: "a1", Kind: moplan.ActionKindMoveAndRenameDir,
+				SourceID: "src_dir", SourceName: "下载包", SourceParentID: "src_parent",
+				TargetParentID: "dst_parent", TargetName: "下载包 (2019)",
+				Metadata: map[string]any{"is_work_dir": true, "whole_dir_optimization": true},
+			},
+			{
+				ID: "a2", Kind: moplan.ActionKindRelocate,
+				SourceID: "f1", SourceName: "movie.mkv", SourceParentID: "src_dir",
+				TargetParentID: "ref:a1", TargetName: "movie.mkv",
+			},
+		}}
+		if _, err := executor.New(t.Context(), fs, plan, 1, false, nil, nil).Apply(); err != nil {
+			t.Fatal(err)
+		}
+		if plan.Actions[0].Status != "failed" {
+			t.Fatalf("稳定 ID 移动失败不应凭同名认领目标目录：%+v", plan.Actions[0])
+		}
+		if len(fs.dirs["dst_parent"]) != 1 || fs.dirs["dst_parent"][0].ID != "existing_dir" || fs.dirs["dst_parent"][0].Name != "下载包" {
+			t.Fatalf("目标原有同名目录不应被改名：%v", fs.dirs["dst_parent"])
+		}
+	})
+
+	t.Run("stable_id_source_unreadable", func(t *testing.T) {
+		fs := &failWholeMoveSourceReadFS{
+			simulatedFS: &simulatedFS{dirs: map[string][]domain.FileItem{
+				"src_parent": {{ID: "src_dir", Name: "下载包", IsDir: true}},
+				"src_dir":    {{ID: "f1", Name: "movie.mkv"}},
+				"dst_parent": {},
+			}},
+			failParentID: "src_parent",
+		}
+		plan := &moplan.Plan{Actions: []moplan.PlanAction{
+			{
+				ID: "a1", Kind: moplan.ActionKindMoveAndRenameDir,
+				SourceID: "src_dir", SourceName: "下载包", SourceParentID: "src_parent",
+				TargetParentID: "dst_parent", TargetName: "下载包 (2019)",
+				Metadata: map[string]any{"is_work_dir": true, "whole_dir_optimization": true},
+			},
+			{
+				ID: "a2", Kind: moplan.ActionKindRelocate,
+				SourceID: "f1", SourceName: "movie.mkv", SourceParentID: "src_dir",
+				TargetParentID: "ref:a1", TargetName: "movie.mkv",
+			},
+		}}
+		if _, err := executor.New(t.Context(), fs, plan, 1, false, nil, nil).Apply(); err != nil {
+			t.Fatal(err)
+		}
+		if plan.Actions[0].Status != "failed" {
+			t.Fatalf("源父目录查询失败不应误判为已移走：%+v", plan.Actions[0])
+		}
+	})
+
+	t.Run("stable_id_false_error_recovers", func(t *testing.T) {
+		fs := &flakyMoveFS{
+			mockExecFS: mockExecFS{dirs: map[string][]domain.FileItem{
+				"root": {{ID: "trg", Name: "整理目标", IsDir: true}, {ID: "src", Name: "旧文件夹", IsDir: true}},
+				"src":  {{ID: "f1", Name: "movie.mkv"}},
+				"trg":  {{ID: "other", Name: "无关目录", IsDir: true}},
+			}},
+			failMove: true,
+		}
+		plan := &moplan.Plan{Actions: []moplan.PlanAction{
+			{
+				ID: "a1", Kind: moplan.ActionKindMoveAndRenameDir,
+				SourceID: "src", SourceName: "旧文件夹", SourceParentID: "root",
+				TargetParentID: "trg", TargetName: "新文件夹",
+				Metadata: map[string]any{"is_work_dir": true, "whole_dir_optimization": true},
+			},
+			{
+				ID: "a2", Kind: moplan.ActionKindRelocate,
+				SourceID: "f1", SourceName: "movie.mkv", SourceParentID: "src",
+				TargetParentID: "ref:a1", TargetName: "movie.mkv",
+			},
+		}}
+		if _, err := executor.New(t.Context(), fs, plan, 1, false, nil, nil).Apply(); err != nil {
+			t.Fatal(err)
+		}
+		if plan.Actions[0].Status != "done" {
+			t.Fatalf("稳定 ID 假失败应能按同 ID 恢复：%+v", plan.Actions[0])
+		}
+		if !slices.ContainsFunc(fs.dirs["trg"], func(i domain.FileItem) bool { return i.ID == "src" && i.Name == "新文件夹" }) ||
+			!slices.ContainsFunc(fs.dirs["trg"], func(i domain.FileItem) bool { return i.ID == "other" && i.Name == "无关目录" }) {
+			t.Fatalf("应只改名源目录且保留无关目录：%v", fs.dirs["trg"])
+		}
+	})
+}
+
+type rejectOverwriteFS struct{ *simulatedFS }
+
+func (fs *rejectOverwriteFS) DeleteFiles(context.Context, int64, []string, string) error {
+	return errors.New("拒绝覆盖")
+}
+func TestRejectedOverwriteStopsRelocateAndSkipsDirectories(t *testing.T) {
+	fs := &rejectOverwriteFS{&simulatedFS{dirs: map[string][]domain.FileItem{
+		"src": {{ID: "a", Name: "a.mkv"}}, "dst": {{ID: "b", Name: "b.mkv"}},
+	}}}
+	plan := &moplan.Plan{Actions: []moplan.PlanAction{
+		{ID: "skip", Kind: moplan.ActionKindEnsureDir, Status: "skipped", TargetParentID: "dst", TargetName: "skip"},
+		{ID: "move", Kind: moplan.ActionKindRelocate, SourceID: "a", SourceName: "a.mkv", SourceParentID: "src", TargetParentID: "dst", TargetName: "b.mkv"},
+		{ID: "cleanup", Kind: moplan.ActionKindDeleteEmptyDir, Status: "skipped", SourceID: "src"},
+	}}
+	if _, err := executor.New(t.Context(), fs, plan, 1, true, nil, nil).Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.dirs["src"]) != 1 || len(fs.dirs["dst"]) != 1 || plan.Actions[1].Status != "failed" || plan.Actions[0].Status != "skipped" || plan.Actions[2].Status != "skipped" {
+		t.Fatalf("错误执行了跳过或覆盖动作 %+v", plan.Actions)
+	}
+}
+
+type rejectedRenameFS struct{ mockExecFS }
+
+func (m *rejectedRenameFS) RenameFile(_ context.Context, _ int64, _, _, parent string) error {
+	m.dirs[parent] = append(m.dirs[parent], domain.FileItem{ID: "/new.mkv", Name: "new.mkv"})
+	return errors.New("目标已存在")
+}
+func TestFailedRenameKeepsExistingSource(t *testing.T) {
+	fs := &rejectedRenameFS{mockExecFS{dirs: map[string][]domain.FileItem{"/": {{ID: "/old.mkv", Name: "old.mkv"}}}}}
+	plan := &moplan.Plan{Actions: []moplan.PlanAction{{ID: "1", Kind: moplan.ActionKindRelocate, SourceID: "/old.mkv", SourceName: "old.mkv", SourceParentID: "/", TargetParentID: "/", TargetName: "new.mkv"}}}
+	_, err := executor.New(t.Context(), fs, plan, 1, false, nil, nil).Apply()
+	if err != nil || plan.Actions[0].Status != "failed" {
+		t.Fatalf("误认改名成功 %+v %v", plan.Actions, err)
 	}
 }

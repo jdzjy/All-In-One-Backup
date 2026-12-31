@@ -146,41 +146,24 @@ func (s *Service) TaskListMeta(taskID int64, dbStatus string) TaskListMeta {
 	return meta
 }
 
-func reportScanProgress(r ScanProgressReporter, phase string, dirDelta, fileDelta int, label string) {
+func reportScanProgress(r ScanProgressReporter, dirDelta, fileDelta int, relDirs []string) {
 	if r == nil {
 		return
 	}
 	r(ScanProgressUpdate{
-		Phase:         phase,
+		Phase:         ScanPhaseScan,
 		DirDelta:      dirDelta,
 		FileDelta:     fileDelta,
-		Label:         label,
+		Label:         dirProgressLabel(relDirs),
 		MetadataTotal: metadataProgressUnset,
 		MetadataDone:  metadataProgressUnset,
 	})
 }
 
-func reportMetadataProgress(r ScanProgressReporter, done, total int, label string) {
-	reportMetadataActionProgress(r, ScanPhaseMetadata, done, total, label)
-}
-
 func reportMetadataActionProgress(r ScanProgressReporter, phase string, done, total int, label string) {
-	if r == nil {
-		return
+	if r != nil {
+		r(ScanProgressUpdate{Phase: phase, Label: label, MetadataTotal: total, MetadataDone: done})
 	}
-	u := ScanProgressUpdate{
-		Phase:         phase,
-		Label:         label,
-		MetadataTotal: metadataProgressUnset,
-		MetadataDone:  metadataProgressUnset,
-	}
-	if total >= 0 {
-		u.MetadataTotal = total
-	}
-	if done >= 0 {
-		u.MetadataDone = done
-	}
-	r(u)
 }
 
 func dirProgressLabel(relDirs []string) string {
@@ -208,9 +191,7 @@ func (s *Service) FixStaleRunningAsync(taskID int64) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := s.repo.UpdateScan(ctx, taskID, domain.StrmScanPatch{
-			Status: domain.StrmStatusActive,
-		}); err != nil {
+		if err := s.repo.SetRunning(ctx, taskID, false); err != nil {
 			s.log.Warn("STRM 修复残留运行状态失败", "task_id", taskID, "err", err)
 		}
 	}()
@@ -228,9 +209,7 @@ func (s *Service) recoverStaleRunningTasks(ctx context.Context) {
 		if task.Status != domain.StrmStatusRunning {
 			continue
 		}
-		if err := s.repo.UpdateScan(persistCtx, task.ID, domain.StrmScanPatch{
-			Status: domain.StrmStatusActive,
-		}); err != nil {
+		if err := s.repo.SetRunning(persistCtx, task.ID, false); err != nil {
 			s.log.Warn("STRM 恢复残留运行任务失败", "task_id", task.ID, "err", err)
 		}
 	}

@@ -2,6 +2,7 @@ package executor
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,7 +36,7 @@ func joinPath(parent, name string) string {
 		}
 		return parentNorm
 	}
-	if parentNorm == "" || parentNorm == "/" {
+	if parentNorm == "" {
 		return "/" + childName
 	}
 	return parentNorm + "/" + childName
@@ -46,11 +47,9 @@ func movedPathID(fileID, targetParentID string) string {
 }
 
 func renamedPathID(fileID, newName string) string {
-	dir := fileID
+	var dir string
 	if i := strings.LastIndex(fileID, "/"); i >= 0 {
 		dir = fileID[:i]
-	} else {
-		dir = ""
 	}
 	return joinPath(dir, newName)
 }
@@ -117,13 +116,8 @@ func (e *Executor) safeMoveSingle(fileID, targetParentID, sourceParentID string)
 	return opErr
 }
 
-func (e *Executor) renameWithVerify(fileID, newName, parentID, beforeName string) error {
+func (e *Executor) renameWithVerify(fileID, newName, parentID, beforeName string, isDir bool) error {
 	renameID := fileID
-	if isPathFileID(fileID) {
-		if current, err := e.findItemInDir(parentID, fileID, beforeName, ""); err == nil && current != nil {
-			renameID = current.ID
-		}
-	}
 	opErr := e.files.RenameFile(e.ctx, e.accountID, renameID, newName, parentID)
 	e.invalidateDirCache(parentID)
 	if opErr == nil {
@@ -134,7 +128,11 @@ func (e *Executor) renameWithVerify(fileID, newName, parentID, beforeName string
 	if isPathFileID(renameID) {
 		lookupID = renamedPathID(renameID, newName)
 	}
-	if current, err := e.findItemInDir(parentID, lookupID, beforeName, newName); err == nil && current != nil && current.Name == newName {
+	items, err := e.listDir(parentID, true)
+	if err != nil || (lookupID != renameID && findItem(items, renameID, "", "") != nil) {
+		return opErr
+	}
+	if current := findItem(items, lookupID, "", ""); current != nil && current.IsDir == isDir && current.Name == newName {
 		e.log(fmt.Sprintf("[执行] 改名报错但实际已成功（已二次确认）：%s → %s", beforeName, newName))
 		return nil
 	}
@@ -154,11 +152,14 @@ func (e *Executor) isMetadataFile(name string) bool {
 	return ok
 }
 
-func (e *Executor) plannedRelocateFileIDs(sourceDirID string) map[string]struct{} {
+func (e *Executor) plannedRelocateFileIDs(sourceDirID, actionID string) map[string]struct{} {
 	out := map[string]struct{}{}
 	for _, a := range e.plan.Actions {
 		if a.Kind != moplan.ActionKindRelocate || a.SourceParentID != sourceDirID {
 			continue
+		}
+		if a.Status == "skipped" || (a.TargetParentID != "ref:"+actionID && !slices.Contains(a.DependsOn, actionID)) {
+			return nil
 		}
 		if a.SourceID != "" {
 			out[a.SourceID] = struct{}{}
@@ -182,19 +183,19 @@ func (e *Executor) plannedMetadata(sourceID string) (hasMeta bool, tvRootExts ma
 	return hasMeta, nil
 }
 
-func (e *Executor) canWholeDirMove(sourceID, sourceLabel string, promotedFromTVTree bool) bool {
+func (e *Executor) canWholeDirMove(sourceID, sourceLabel, actionID string) bool {
 	items, err := e.listDir(sourceID, true)
 	if err != nil {
 		e.log(fmt.Sprintf("[执行] 读取源目录失败 %s: %v，改用新建目录的方式", sourceLabel, err))
 		return false
 	}
-	plannedFiles := e.plannedRelocateFileIDs(sourceID)
+	plannedFiles := e.plannedRelocateFileIDs(sourceID, actionID)
+	if plannedFiles == nil {
+		return false
+	}
 	hasMeta, tvRootExts := e.plannedMetadata(sourceID)
 	for _, item := range items {
 		if item.IsDir {
-			if promotedFromTVTree {
-				continue
-			}
 			e.log(fmt.Sprintf("[执行] 源目录「%s」含其它子目录，改用新建目录", sourceLabel))
 			return false
 		}
@@ -231,36 +232,45 @@ func (e *Executor) ensureTargetFolder(targetParentID, targetName string) (string
 }
 
 func (e *Executor) resolveWholeMoveCurrent(sourceID, sourceParentID, targetParentID, sourceLabel string, moveErr error) (*domain.FileItem, error) {
-	lookupID := sourceID
-	if isPathFileID(sourceID) {
-		lookupID = movedPathID(sourceID, targetParentID)
+	pathID := isPathFileID(sourceID)
+	if moveErr != nil && pathID {
+		return nil, moveErr
 	}
-	if current, err := e.findItemInDir(targetParentID, lookupID, sourceLabel, ""); err == nil && current != nil {
+	lookupID := sourceID
+	nameHint := ""
+	if pathID {
+		lookupID = movedPathID(sourceID, targetParentID)
+		nameHint = sourceLabel
+	}
+	findInTarget := func() *domain.FileItem {
+		current, err := e.findItemInDir(targetParentID, lookupID, nameHint, "")
+		if err != nil || current == nil || !current.IsDir {
+			return nil
+		}
+		if !pathID && current.ID != sourceID {
+			return nil
+		}
+		return current
+	}
+	if current := findInTarget(); current != nil {
 		if moveErr != nil {
 			e.log(fmt.Sprintf("[执行] 整体搬运报错但实际已成功（已二次确认）：%s", sourceLabel))
 		}
 		return current, nil
 	}
-	if moveErr != nil && isPathFileID(sourceID) {
-		return nil, moveErr
-	}
 	time.Sleep(verifyAfterMoveDelay)
 	e.invalidateDirCache(targetParentID)
-	if current, err := e.findItemInDir(targetParentID, lookupID, sourceLabel, ""); err == nil && current != nil {
-		e.log(fmt.Sprintf("[执行] 整体搬运报错但实际已成功（已二次确认）：%s", sourceLabel))
+	if current := findInTarget(); current != nil {
+		if moveErr != nil {
+			e.log(fmt.Sprintf("[执行] 整体搬运报错但实际已成功（已二次确认）：%s", sourceLabel))
+		}
 		return current, nil
 	}
-	// 稳定 ID 驱动：目标列表可能延迟，用 Info + 源父目录已消失兜底确认
-	if !isPathFileID(sourceID) {
-		if info, err := e.files.Info(e.ctx, e.accountID, sourceID); err == nil && info != nil {
-			goneFromSource := true
-			if sourceParentID != "" {
-				e.invalidateDirCache(sourceParentID)
-				if inSource, findErr := e.findItemInDir(sourceParentID, sourceID, "", ""); findErr == nil && inSource != nil {
-					goneFromSource = false
-				}
-			}
-			if goneFromSource {
+	// 稳定 ID 驱动：目标列表可能延迟，用 Info + 源父目录确认消失兜底。
+	if !pathID && sourceParentID != "" {
+		if info, err := e.files.Info(e.ctx, e.accountID, sourceID); err == nil && info != nil && info.IsDir {
+			e.invalidateDirCache(sourceParentID)
+			if inSource, findErr := e.findItemInDir(sourceParentID, sourceID, "", ""); findErr == nil && inSource == nil {
 				e.log(fmt.Sprintf("[执行] 整体搬运列表延迟，经 Info 二次确认成功：%s", sourceLabel))
 				return info, nil
 			}

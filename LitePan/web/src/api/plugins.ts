@@ -19,7 +19,23 @@ export interface PluginTool {
   inputs?: PluginInputField[];
 }
 
+export interface FileAction {
+  name: string;
+  tool: string;
+  files?: boolean;
+  folders?: boolean;
+  multiple?: boolean;
+  extensions?: string[];
+}
+
+export interface FileActionSelection {
+  tool: string;
+  account_id: number;
+  files: { id: string; name: string; size: number; is_dir: boolean }[];
+}
+
 export interface PluginManifest {
+  file_actions?: FileAction[];
   id: string;
   name: string;
   author?: string;
@@ -34,9 +50,11 @@ export interface PluginManifest {
   permissions?: string[];
   executables: Record<string, string>;
   tools: PluginTool[];
+  supports_global_proxy?: boolean;
 }
 
 export interface InstalledPlugin {
+  file_actions?: FileAction[];
   id: string;
   name: string;
   author?: string;
@@ -52,7 +70,16 @@ export interface InstalledPlugin {
   tools: PluginTool[];
   logo?: string;
   enabled: boolean;
+  incompatible?: string;
   installed_at: string;
+  supports_global_proxy?: boolean;
+  use_global_proxy?: boolean;
+}
+
+export interface PluginGlobalProxyState {
+  supported: boolean;
+  use_global_proxy: boolean;
+  global_proxy_ready: boolean;
 }
 
 export interface PluginListResponse {
@@ -65,6 +92,9 @@ export interface PluginListResponse {
 export interface PluginStaged {
   upload_id: string;
   manifest: PluginManifest;
+  current_version?: string;
+  added_permissions?: string[];
+  blocked_reason?: string;
   logo?: string;
 }
 
@@ -84,18 +114,19 @@ export interface PluginToolResult {
 }
 
 export const pluginsApi = {
+  fileActions: () => http.get<InstalledPlugin[]>("/admin/plugins/?file_actions=1"),
   list: () => http.get<PluginListResponse>("/admin/plugins/"),
-  inspect: (file: File) => {
+  inspect: (file: File, onProgress: (percent: number) => void) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return http.form<PluginStaged>("/admin/plugins/inspect", form);
+    return http.upload<PluginStaged>("/admin/plugins/inspect", form, onProgress);
   },
   install: (uploadId: string) =>
     http.post<InstalledPlugin>("/admin/plugins/install", { upload_id: uploadId }),
   toggle: (id: string) =>
     http.post<InstalledPlugin>(`/admin/plugins/${encodeURIComponent(id)}/toggle`),
-  uninstall: (id: string) =>
-    http.del<{ id: string }>(`/admin/plugins/${encodeURIComponent(id)}`),
+  uninstall: (id: string, deleteData: boolean) =>
+    http.del<{ id: string }>(`/admin/plugins/${encodeURIComponent(id)}${deleteData ? "?delete_data=true" : ""}`),
   runTool: (id: string, tool: string, input: Record<string, unknown>, signal?: AbortSignal) =>
     http.postWithTimeout<PluginToolResult>(
       `/admin/plugins/${encodeURIComponent(id)}/tools/${encodeURIComponent(tool)}/run`,
@@ -105,4 +136,8 @@ export const pluginsApi = {
     ),
   uiSession: (id: string) =>
     http.get<{ token: string }>(`/admin/plugins/${encodeURIComponent(id)}/ui-session`),
+  getGlobalProxy: (id: string) =>
+    http.get<PluginGlobalProxyState>(`/admin/plugins/${encodeURIComponent(id)}/global-proxy`),
+  setGlobalProxy: (id: string, enabled: boolean) =>
+    http.put<PluginGlobalProxyState>(`/admin/plugins/${encodeURIComponent(id)}/global-proxy`, { enabled }),
 };

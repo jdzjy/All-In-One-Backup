@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from "vue";
 import {
   fetchSystemConfig,
   updateCredentials,
@@ -7,9 +7,11 @@ import {
 import {
   fetchSettings,
   saveSettings,
+  testGlobalProxy,
   type SettingCategory,
   type SettingItem,
 } from "@/api/settings";
+import { getApiErrorMessage } from "@/api/client";
 import { toast } from "@/composables/useToast";
 import { useSettingsLoad } from "@/composables/useSettingsLoad";
 import { useAdminPageLoading } from "@/composables/useAdminLoadingBar";
@@ -33,7 +35,6 @@ import ApiKeySettings from "@/components/admin/ApiKeySettings.vue";
 import SvgIcon from "@/components/icons/SvgIcon.vue";
 import TwoFactorSettings from "@/components/admin/TwoFactorSettings.vue";
 import { isCacheSettingKey } from "@/constants/cacheSettings";
-import { getSkinPref, previewSkin, restoreSavedSkin, setSkinPref, type SkinPref } from "@/utils/theme";
 
 const BackupRestorePanel = defineAsyncComponent(() => import("@/components/admin/BackupRestorePanel.vue"));
 
@@ -59,30 +60,6 @@ const TASK_PANEL_SETTING_KEYS = new Set([
   "builtin_offline_bt_port",
 ]);
 
-const SKIN_OPTIONS: { id: SkinPref; label: string; desc: string }[] = [
-  { id: "default", label: "经典主题", desc: "现行品牌风格，支持深色模式与顶栏光效。" },
-  { id: "brutal", label: "野兽风格", desc: "粗黑边 + 硬阴影 + 直角的高对比风格，不随深色模式变化。" },
-];
-const skinDraft = ref<SkinPref>(getSkinPref());
-const skinSaved = ref<SkinPref>(getSkinPref());
-
-function changeSkin(id: SkinPref) {
-  skinDraft.value = id;
-  previewSkin(id);
-}
-
-function commitSkinDraft() {
-  if (skinDraft.value === skinSaved.value) return;
-  setSkinPref(skinDraft.value);
-  skinSaved.value = skinDraft.value;
-}
-
-function revertSkinDraft() {
-  if (skinDraft.value === skinSaved.value) return;
-  skinDraft.value = skinSaved.value;
-  restoreSavedSkin();
-}
-
 const ACCENTS = ["var(--brand)", "#f59e0b", "#10b981", "#6366f1", "#ec4899"];
 
 const auth = useAuthStore();
@@ -97,6 +74,14 @@ const ACCOUNT_DISPLAY_SETTING_KEYS = new Set([
   "account_show_membership",
 ]);
 
+const PROXY_KEYS = {
+  enabled: "global_proxy_enabled",
+  url: "global_proxy_url",
+  username: "global_proxy_username",
+  password: "global_proxy_password",
+  bypass: "global_proxy_bypass",
+} as const;
+
 const { loading, runLoad } = useSettingsLoad();
 useAdminPageLoading("settings", loading);
 const { saving, runSave } = useSettingsSave();
@@ -106,6 +91,7 @@ const settingsLoaded = ref(false);
 const systemConfigLoaded = ref(false);
 const form = reactive<Record<string, string>>({});
 const original = reactive<Record<string, string>>({});
+const proxyTesting = ref(false);
 
 const newPassword = ref("");
 const confirmPassword = ref("");
@@ -143,7 +129,8 @@ const tabs = computed(() =>
 
 const systemItems = computed(() => items.value.filter((it) => it.category === "system"));
 const accountDisplayItems = computed(() => items.value.filter((it) => it.category === "account_display"));
-const otherSettingsItems = computed(() => [...systemItems.value, ...accountDisplayItems.value]);
+const networkItems = computed(() => items.value.filter((it) => it.category === "network"));
+const otherSettingsItems = computed(() => [...systemItems.value, ...accountDisplayItems.value, ...networkItems.value]);
 const systemChangedKeys = computed(() => otherSettingsItems.value.filter((it) => isChanged(it)).map((it) => it.key));
 const systemChangedCount = computed(() => systemChangedKeys.value.length);
 const serviceSettingsCards = computed(() => [
@@ -172,8 +159,7 @@ const homepageDirty = computed(
     homepageForm.compact_home_enabled !== homepageOriginal.compact_home_enabled ||
     homepageForm.admin_home_return_mode !== homepageOriginal.admin_home_return_mode ||
     homepageForm.header_effects_enabled !== homepageOriginal.header_effects_enabled ||
-    homepageForm.index_strm_auto_detect_enabled !== homepageOriginal.index_strm_auto_detect_enabled ||
-    skinDraft.value !== skinSaved.value,
+    homepageForm.index_strm_auto_detect_enabled !== homepageOriginal.index_strm_auto_detect_enabled,
 );
 
 const servicesDirty = computed(() => systemChangedCount.value > 0);
@@ -188,7 +174,6 @@ function revertSecurityDraft() {
 
 function revertHomepageDraft() {
   Object.assign(homepageForm, homepageOriginal);
-  revertSkinDraft();
 }
 
 function revertServicesDraft() {
@@ -252,6 +237,20 @@ function displayLabel(it: SettingItem): string {
   return it.label;
 }
 
+function proxyPlaceholder(key: string): string {
+  switch (key) {
+    case PROXY_KEYS.url:
+      return "http://127.0.0.1:7890";
+    case PROXY_KEYS.username:
+    case PROXY_KEYS.password:
+      return "可选";
+    case PROXY_KEYS.bypass:
+      return "每行一个域名、IP 或网段，也可用逗号分隔";
+    default:
+      return "";
+  }
+}
+
 function filterOutCacheSettings(payload: {
   categories: SettingCategory[];
   items: SettingItem[];
@@ -270,8 +269,9 @@ function applyPayload(payload: { categories: SettingCategory[]; items: SettingIt
   items.value = filtered.items;
   settingsLoaded.value = true;
   for (const it of items.value) {
-    form[it.key] = it.value;
-    original[it.key] = it.value;
+    const value = it.key === PROXY_KEYS.bypass ? it.value.replaceAll(",", "\n") : it.value;
+    form[it.key] = value;
+    original[it.key] = value;
   }
 }
 
@@ -346,9 +346,6 @@ watch(
     }
   },
 );
-onBeforeUnmount(() => {
-  revertSkinDraft();
-});
 
 async function saveSecurity() {
   if (!systemConfigLoaded.value) {
@@ -402,7 +399,6 @@ async function saveHomepage() {
       index_strm_auto_detect_enabled: homepageForm.index_strm_auto_detect_enabled,
     });
     localStorage.setItem("litepan:index:compact-home-enabled", homepageForm.compact_home_enabled ? "1" : "0");
-    commitSkinDraft();
     await loadSystemConfig();
     await auth.load();
     emit("admin-ui-updated");
@@ -424,6 +420,32 @@ async function saveServices() {
     }
     if (accountDisplayChanged) await accountsStore.loadAccounts();
   }, { successMessage: "其他设置已保存" });
+}
+
+async function testProxyConnection() {
+  if (proxyTesting.value) return;
+  const url = (form[PROXY_KEYS.url] || "").trim();
+  if (!url) {
+    toast.error("请先填写代理地址");
+    return;
+  }
+  proxyTesting.value = true;
+  try {
+    const result = await testGlobalProxy({
+      url,
+      username: (form[PROXY_KEYS.username] || "").trim(),
+      password: form[PROXY_KEYS.password] || "",
+    });
+    if (result.ok) {
+      toast.success(`代理连接正常：HTTP ${result.status ?? 200} · ${result.elapsed_ms ?? 0} ms`);
+    } else {
+      toast.error(result.message || "代理连接失败");
+    }
+  } catch (error) {
+    toast.error(getApiErrorMessage(error, "代理连接测试失败"));
+  } finally {
+    proxyTesting.value = false;
+  }
 }
 
 async function submit() {
@@ -626,27 +648,6 @@ async function submit() {
           </template>
         </SettingsRow>
 
-        <SettingsRow :show-changed-badge="true" :changed="skinDraft !== skinSaved">
-          <template #info>
-            <div class="settings-row__label">
-              <span>主题风格</span>
-              <SettingsHelpTooltip title="主题风格说明">
-                <p>切换整站视觉风格，保存后生效并记忆在本机。</p>
-                <p><strong>经典主题</strong>：现行品牌风格，支持深色模式与顶栏光效。</p>
-                <p><strong>野兽风格</strong>：粗黑边 + 硬阴影 + 直角的高对比风格，不随深色模式变化。</p>
-              </SettingsHelpTooltip>
-            </div>
-          </template>
-          <template #control>
-            <SettingsSegment
-              :model-value="skinDraft"
-              label="主题风格"
-              :options="SKIN_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label }))"
-              @update:model-value="changeSkin($event as SkinPref)"
-            />
-          </template>
-        </SettingsRow>
-
         <SettingsRow
           :show-changed-badge="true"
           :changed="homepageForm.index_account_switch_mode !== homepageOriginal.index_account_switch_mode"
@@ -798,6 +799,72 @@ async function submit() {
             </template>
           </SettingsRow>
         </SettingsCard>
+
+        <SettingsCard v-if="networkItems.length" title="全局代理" :accent="accentColor">
+          <template #head-actions>
+            <AppButton
+              v-if="form[PROXY_KEYS.enabled] === 'true'"
+              type="button"
+              size="sm"
+              variant="secondary"
+              :disabled="proxyTesting"
+              @click="testProxyConnection"
+            >
+              {{ proxyTesting ? "测试中…" : "测试连接" }}
+            </AppButton>
+          </template>
+          <template v-for="it in networkItems" :key="it.key">
+            <SettingsRow
+              v-if="it.key === PROXY_KEYS.enabled || form[PROXY_KEYS.enabled] === 'true'"
+              :show-changed-badge="true"
+              :changed="isChanged(it)"
+            >
+              <template #info>
+                <div class="settings-row__label">
+                  <span>{{ displayLabel(it) }}</span>
+                  <SettingsHelpTooltip v-if="it.description" :title="`${displayLabel(it)}说明`">
+                    <p>{{ it.description }}</p>
+                  </SettingsHelpTooltip>
+                </div>
+              </template>
+              <template #control>
+                <div class="settings-row__field">
+                  <SettingsBoolSegment
+                    v-if="it.type === 'bool'"
+                    :model-value="form[it.key] === 'true'"
+                    :label="displayLabel(it)"
+                    @update:model-value="form[it.key] = $event ? 'true' : 'false'"
+                  />
+                  <textarea
+                    v-else-if="it.key === PROXY_KEYS.bypass"
+                    v-model="form[it.key]"
+                    class="proxy-bypass"
+                    rows="3"
+                    :aria-label="it.label"
+                    :placeholder="proxyPlaceholder(it.key)"
+                    spellcheck="false"
+                  />
+                  <div v-else-if="it.key === PROXY_KEYS.password" class="field-text">
+                    <AppInput
+                      v-model="form[it.key]"
+                      type="password"
+                      :placeholder="proxyPlaceholder(it.key)"
+                      autocomplete="new-password"
+                    />
+                  </div>
+                  <div v-else class="field-text">
+                    <AppInput
+                      v-model="form[it.key]"
+                      :placeholder="proxyPlaceholder(it.key) || it.default"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </div>
+                </div>
+              </template>
+            </SettingsRow>
+          </template>
+        </SettingsCard>
       </template>
 
       <ApiKeySettings
@@ -889,6 +956,20 @@ async function submit() {
   width: 100%;
 }
 
+.proxy-bypass {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  line-height: 1.5;
+  resize: vertical;
+}
+.proxy-bypass:focus {
+  outline: none;
+  border-color: var(--brand);
+}
+
 @media (max-width: 640px) {
   .bootstrap-restore-card {
     grid-template-columns: 42px minmax(0, 1fr);
@@ -904,11 +985,5 @@ async function submit() {
     grid-column: 1 / -1;
     width: 100%;
   }
-}
-
-:global([data-skin="brutal"]) .bootstrap-restore-card {
-  border: var(--brutal-border-width, 2px) solid var(--text);
-  border-radius: 0;
-  box-shadow: var(--brutal-shadow, 3px 3px 0 var(--text));
 }
 </style>

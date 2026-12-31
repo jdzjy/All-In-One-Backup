@@ -265,11 +265,11 @@ func TestRematchSameCompleteIDRequiresTMDBClient(t *testing.T) {
 }
 
 func TestOverwriteForMatchFollowsWriteMode(t *testing.T) {
-	svc := New(Options{})
-	if !svc.overwriteForMatch(false) {
+	cfg := New(Options{}).GetSettings()
+	if !cfg.overwriteForMatch(false) {
 		t.Fatal("换 TMDB ID 应强制覆盖")
 	}
-	if svc.overwriteForMatch(true) {
+	if cfg.overwriteForMatch(true) {
 		t.Fatal("同 ID 且默认写入策略应为仅补缺")
 	}
 }
@@ -329,3 +329,5 @@ func TestPickTMDBScrapeMatchPrefersExactYear(t *testing.T) {
 		t.Fatalf("完全相等年份必须优先且不存疑，id=%q doubt=%v", id, doubt)
 	}
 }
+
+func (r *rematchTaskRepo) SetRunning(context.Context, int64, bool) error { return nil }

@@ -10,12 +10,14 @@ import (
 )
 
 type ManualMatchGroup struct {
-	GroupUID  string
-	MediaKind string
-	DirID     string
-	DirName   string
-	Title     string
-	SourceIDs []string
+	GroupUID     string
+	MediaKind    string
+	DirID        string
+	DirName      string
+	Title        string
+	SourceIDs    []string
+	Ancestors    []rules.Ancestor
+	OtherTargets map[[2]string]string // [上级 ID, 目标名] → 其他作品组的源目录 ID
 }
 
 func (p *Planner) ReplanMatchedGroup(group ManualMatchGroup, raw map[string]any) (*moplan.Plan, error) {
@@ -37,7 +39,7 @@ func (p *Planner) ReplanMatchedGroup(group ManualMatchGroup, raw map[string]any)
 	}
 	groups, pending := p.groupEntries(entries, false)
 	for _, ps := range pending {
-		p.skip(ps.item, ps.reason)
+		p.skip(ps.item, moplan.SkipAbnormal, ps.reason)
 	}
 	alignDefaults := map[groupKey]map[bucketKey]map[string]any{}
 	if p.alignMediaTags {
@@ -62,9 +64,23 @@ func (p *Planner) ReplanMatchedGroup(group ManualMatchGroup, raw map[string]any)
 	if match.year != nil {
 		key.setYear(match.year)
 	}
-	p.recordManualMatchGroup(key, len(items))
+	p.recordManualMatchGroup(key, items)
 	if err := p.planGroupWithMatch(key, items, bucketDefaults, &match, false); err != nil {
 		return nil, err
+	}
+	if p.actionType == "rename" {
+		// 局部计划合回原计划时才会替换目录和动作 ID，先保留同目标目录下已命名的文件。
+		merged := map[string]*moplan.PlanAction{}
+		for i := range p.actions {
+			dir := &p.actions[i]
+			if dir.Metadata["kind_label"] != "dir_rename" || dir.SourceParentID != dir.TargetParentID {
+				continue
+			}
+			if other := group.OtherTargets[[2]string{dir.TargetParentID, dir.TargetName}]; other != "" && other != dir.SourceID {
+				merged[dir.SourceID] = dir
+			}
+		}
+		p.planCrossDirFiles(merged)
 	}
 	p.planEmptyDirCleanup()
 	return p.finalize(), nil
@@ -72,7 +88,7 @@ func (p *Planner) ReplanMatchedGroup(group ManualMatchGroup, raw map[string]any)
 
 func (p *Planner) collectEntriesForManualMatch(group ManualMatchGroup) ([]batchEntry, error) {
 	if group.DirID != "" {
-		return p.collectEntriesUnderDir(group.DirID, group.DirName)
+		return p.collectEntriesUnderDir(group.DirID, group.DirName, group.Ancestors)
 	}
 	items, err := p.scanDir(p.parentID, "根目录")
 	if err != nil {
@@ -87,14 +103,23 @@ func (p *Planner) collectEntriesForManualMatch(group ManualMatchGroup) ([]batchE
 	return entries, nil
 }
 
-func (p *Planner) collectEntriesUnderDir(dirID, dirName string) ([]batchEntry, error) {
+func (p *Planner) collectEntriesUnderDir(dirID, dirName string, ancestors []rules.Ancestor) ([]batchEntry, error) {
 	items, err := p.scanDir(dirID, dirName)
 	if err != nil {
 		// 手动指定的目录读不到时直接报错。
 		return nil, err
 	}
-	ancestors := []rules.Ancestor{{ID: dirID, Name: dirName}}
-	p.recordDirMeta(ancestors)
+	if len(ancestors) == 0 || ancestors[len(ancestors)-1].ID != dirID {
+		ancestors = []rules.Ancestor{{ID: dirID, Name: dirName}}
+	}
+	if ancestors[0].ID == p.parentID && p.cfg.SourceParentID == "" && p.cfg.TargetDirectory != "" {
+		if _, err := p.resolveSelectedDirectory(); err != nil {
+			return nil, err
+		}
+	}
+	for i := range ancestors {
+		p.recordDirMeta(ancestors[:i+1])
+	}
 	entries := make([]batchEntry, 0)
 	for _, item := range items {
 		if p.isMedia(item) {
@@ -221,14 +246,15 @@ func manualTMDBMatchResult(raw map[string]any, mediaKind string) tmdbMatchResult
 	}
 }
 
-func (p *Planner) recordManualMatchGroup(key groupKey, count int) {
+func (p *Planner) recordManualMatchGroup(key groupKey, items []batchEntry) {
 	p.diagnostics["groups"] = []map[string]any{{
 		"media_kind": key.mediaKind,
 		"dir_id":     key.dirID,
 		"dir_name":   key.dirName,
 		"title":      key.title,
-		"count":      count,
+		"count":      len(items),
+		"ancestors":  groupAncestors(key.dirID, items),
 		"group_uid":  groupUIDOf(key),
 	}}
-	p.log(fmt.Sprintf("[计划] 手动匹配重建作品组: 目录=%q | 标题=%q | %d个文件", key.dirName, key.title, count))
+	p.log(fmt.Sprintf("[计划] 手动匹配重建作品组: 目录=%q | 标题=%q | %d个文件", key.dirName, key.title, len(items)))
 }

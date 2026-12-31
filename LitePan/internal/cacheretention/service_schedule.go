@@ -7,6 +7,7 @@ import (
 	"litepan/internal/auth"
 	"litepan/internal/domain"
 	"litepan/internal/driver"
+	"litepan/internal/settings"
 	"litepan/pkg/safego"
 )
 
@@ -33,7 +34,7 @@ func (s *Service) scheduleOnce(ctx context.Context) {
 	if s.StartupRemaining() > 0 {
 		return
 	}
-	if !s.cacheGloballyEnabled(ctx) {
+	if s.settings != nil && !s.settings.Bool(settings.KeyCacheEnabled) {
 		return
 	}
 	now := time.Now()
@@ -138,7 +139,6 @@ func (s *Service) runTaskAsync(task *domain.CacheRetentionTask) bool {
 	runCtx, cancel := context.WithCancel(s.appCtx)
 	s.running[task.ID] = true
 	s.runningAccounts[task.AccountID] = struct{}{}
-	s.runningTaskAcct[task.ID] = task.AccountID
 	s.taskCancels[task.ID] = cancel
 	s.liveStats[task.ID] = scanStats{}
 	delete(s.pendingRun, task.ID)
@@ -168,8 +168,11 @@ func (s *Service) runTaskAsync(task *domain.CacheRetentionTask) bool {
 		delete(s.running, task.ID)
 		delete(s.taskCancels, task.ID)
 		delete(s.runningAccounts, task.AccountID)
-		delete(s.runningTaskAcct, task.ID)
 		delete(s.liveStats, task.ID)
+		if runCtx.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
 		s.nextRun[task.ID] = time.Now().Add(time.Duration(task.RefreshInterval) * time.Minute)
 		s.mu.Unlock()
 

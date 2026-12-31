@@ -25,7 +25,7 @@ const (
 	signKey  = "kw2dvtd7p4t3pjl2d9ed9yc8yej8kw2d"
 	appVer   = "1.8.2.2"
 	channel  = "GENERAL"
-	codeAPI  = "http://api.extscreen.com/quarkdrive"
+	codeAPI  = "https://api.extscreen.com/quarkdrive"
 
 	userAgent    = "Mozilla/5.0 (Linux; U; Android 13; zh-cn; M2004J7AC Build/UKQ1.231108.001) AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1"
 	deviceBrand  = "Xiaomi"
@@ -74,7 +74,7 @@ func NewClient(deviceID, refreshToken, accessToken string, tokenExpiresAt time.T
 	}
 }
 
-// SetLogger 注入日志器，失败时记录接口与返回体，便于排障。
+// SetLogger 注入日志器，响应体可能包含凭证和个人资料，不写入日志。
 func (c *Client) SetLogger(log *slog.Logger) {
 	if c != nil && log != nil {
 		c.log = log
@@ -158,9 +158,8 @@ func (c *Client) deviceIDValue() string {
 	return c.deviceID
 }
 
-// do 发送一个受签名与 token 刷新保护的接口请求。
-func (c *Client) do(ctx context.Context, method, pathname string, extra url.Values, out any) error {
-	_, err := c.doOnce(ctx, method, pathname, extra, out, false)
+func (c *Client) get(ctx context.Context, pathname string, extra url.Values, out any) error {
+	_, err := c.doOnce(ctx, http.MethodGet, pathname, extra, out, false)
 	return err
 }
 
@@ -198,7 +197,7 @@ func (c *Client) doOnce(ctx context.Context, method, pathname string, extra url.
 	}
 
 	if resp.StatusCode >= http.StatusBadRequest {
-		c.logError("夸克 TV 接口请求失败", method, pathname, resp.StatusCode, body)
+		c.logError("夸克 TV 接口请求失败", method, pathname, resp.StatusCode)
 		msg := parseQuarkTVHTTPErrorMessage(body)
 		if msg != "" {
 			return nil, domain.Errorf(domain.CodeDriverError, "%s", msg)
@@ -212,7 +211,7 @@ func (c *Client) doOnce(ctx context.Context, method, pathname string, extra url.
 			msg = "夸克 TV 接口返回错误"
 		}
 		msg = normalizeQuarkTVBindErrorMessage(msg)
-		c.logError("夸克 TV 接口返回错误", method, pathname, env.Status, body)
+		c.logError("夸克 TV 接口返回错误", method, pathname, env.Errno)
 		return nil, domain.Errorf(domain.CodeDriverError, "%s", msg)
 	}
 	if out != nil {
@@ -223,7 +222,7 @@ func (c *Client) doOnce(ctx context.Context, method, pathname string, extra url.
 	return body, nil
 }
 
-func (c *Client) logError(kind, method, pathname string, status int, body []byte) {
+func (c *Client) logError(kind, method, pathname string, status int) {
 	if c == nil || c.log == nil {
 		return
 	}
@@ -231,7 +230,6 @@ func (c *Client) logError(kind, method, pathname string, status int, body []byte
 		"method", method,
 		"path", pathname,
 		"status", status,
-		"body", httpx.Truncate(body, 500),
 	)
 }
 
@@ -393,7 +391,7 @@ func (c *Client) exchangeToken(ctx context.Context, deviceID, secret string, isR
 		return nil, domain.Wrap(domain.CodeDriverError, err)
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		c.logError("夸克 TV 换取凭证失败", http.MethodPost, "/token", resp.StatusCode, data)
+		c.logError("夸克 TV 换取凭证失败", http.MethodPost, "/token", resp.StatusCode)
 		msg := parseQuarkTVHTTPErrorMessage(data)
 		if msg != "" {
 			return nil, domain.Errorf(domain.CodeDriverError, "%s", msg)
@@ -410,7 +408,7 @@ func (c *Client) exchangeToken(ctx context.Context, deviceID, secret string, isR
 			msg = fmt.Sprintf("code %d", out.Code)
 		}
 		msg = normalizeQuarkTVBindErrorMessage(msg)
-		c.logError("夸克 TV 换取凭证失败", http.MethodPost, "/token", out.Code, data)
+		c.logError("夸克 TV 换取凭证失败", http.MethodPost, "/token", out.Code)
 		return nil, domain.Errorf(domain.CodeDriverError, "%s", msg)
 	}
 	if out.Data.RefreshToken == "" {
@@ -473,7 +471,7 @@ type streamingResp struct {
 // startQR 拉取二维码并保存 query_token。
 func (c *Client) startQR(ctx context.Context) (string, error) {
 	var out loginCodeResp
-	if err := c.do(ctx, http.MethodGet, "/oauth/authorize", url.Values{
+	if err := c.get(ctx, "/oauth/authorize", url.Values{
 		"auth_type": {"code"},
 		"client_id": {clientID},
 		"scope":     {"netdisk"},
@@ -504,7 +502,7 @@ func (c *Client) pollCode(ctx context.Context) (string, error) {
 		return "", domain.Errorf(domain.CodeValidation, "扫码会话已失效，请重新获取二维码")
 	}
 	var out codeResp
-	err := c.do(ctx, http.MethodGet, "/oauth/code", url.Values{
+	err := c.get(ctx, "/oauth/code", url.Values{
 		"client_id":   {clientID},
 		"scope":       {"netdisk"},
 		"query_token": {queryToken},
@@ -536,13 +534,13 @@ func (c *Client) bind(ctx context.Context, code string) error {
 	return nil
 }
 
-func (c *Client) userInfo(ctx context.Context) (uid, nickname string, raw []byte, err error) {
+func (c *Client) userInfo(ctx context.Context) (uid, nickname string, err error) {
 	body, err := c.doOnce(ctx, http.MethodGet, "/user", url.Values{"method": {"user_info"}}, nil, false)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", err
 	}
 	uid, nickname = parseUserInfo(body)
-	return uid, nickname, body, nil
+	return uid, nickname, nil
 }
 
 // parseUserInfo 从 TV 接口原始响应里尽量提取账号标识与昵称，避免字段名差异导致误判。
@@ -603,7 +601,7 @@ type streamingResult struct {
 
 func (c *Client) streamingResultWithPreference(ctx context.Context, fid string, pref StreamingPreference) (*streamingResult, error) {
 	var out streamingResp
-	if err := c.do(ctx, http.MethodGet, "/file", url.Values{
+	if err := c.get(ctx, "/file", url.Values{
 		"method":     {"streaming"},
 		"group_by":   {"source"},
 		"fid":        {fid},
@@ -613,7 +611,7 @@ func (c *Client) streamingResultWithPreference(ctx context.Context, fid string, 
 		return nil, err
 	}
 
-	info, ok := pickStreamingCandidate(fid, out.Data.VideoInfo, pref)
+	info, ok := pickStreamingCandidate(out.Data.VideoInfo, pref)
 	if !ok {
 		return nil, domain.Errorf(domain.CodeDriverError, "夸克 TV 未返回符合播放偏好的档位")
 	}
@@ -635,7 +633,7 @@ func (c *Client) streamingResultWithPreference(ctx context.Context, fid string, 
 	}, nil
 }
 
-func pickStreamingCandidate(fid string, infos []streamingVideoInfo, pref StreamingPreference) (streamingVideoInfo, bool) {
+func pickStreamingCandidate(infos []streamingVideoInfo, pref StreamingPreference) (streamingVideoInfo, bool) {
 	preferred := domain.NormalizeQuarkTVResolution(pref.PreferredResolution)
 	// bestScore 用最小整数而不是 -1：m3u8 档位因避让 HLS 扣 1000 分后为负，
 	// 若片源只有 m3u8 档位（无 mp4），负分也要能兜底选中最高档，否则报"无符合档位"。

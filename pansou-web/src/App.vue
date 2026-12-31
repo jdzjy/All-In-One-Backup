@@ -5,22 +5,20 @@ import type { SearchResponse, MergedResults, ExportField, ExportSettings } from 
 import SearchForm from '@/components/SearchForm.vue';
 import ResultTabs from '@/components/ResultTabs.vue';
 import SearchStats from '@/components/SearchStats.vue';
+import MediaFilters from '@/components/MediaFilters.vue';
+import { countMediaTags, filterMediaTags } from '@/utils/mediaTags';
 import SearchConfig from '@/components/SearchConfig.vue';
 import ApiDocs from '@/components/ApiDocs.vue';
 import LoginDialog from '@/components/LoginDialog.vue';
-import QQPDManager from '@/components/QQPDManager.vue';
-import AccountCenter from '@/components/AccountCenter.vue';
-import GyingManager from '@/components/GyingManager.vue';
-import PanlianManager from '@/components/PanlianManager.vue';
-import WeiboManager from '@/components/WeiboManager.vue';
-import WoniuManager from '@/components/WoniuManager.vue';
 import ExportResultsModal from '@/components/ExportResultsModal.vue';
 import { getDiskTypeName } from '@/utils/diskTypes';
+import { filterInvalidLinks, loadLinkHealthCache, persistLinkHealthCache, pruneExpiredHealthCache } from '@/utils/linkDetection';
+import type { LinkHealthCacheMap } from '@/utils/linkDetection';
 
 // 后端健康状态缓存（应用启动时获取一次）
 const backendHealth = ref<HealthStatus | null>(null);
-
 // 搜索状态
+const searchKeyword = ref('');
 const loading = ref(false);
 const searchResults = reactive<{
   total: number;
@@ -29,6 +27,35 @@ const searchResults = reactive<{
   total: 0,
   mergedResults: {}
 });
+const validity = ref<'all' | 'valid_or_unknown'>('valid_or_unknown');
+const healthCache = ref(pruneExpiredHealthCache(loadLinkHealthCache()));
+const validityTime = ref(Date.now());
+const filteredLinks = computed(() => validity.value === 'all'
+  ? { visible: searchResults.mergedResults, nextExpiry: Infinity }
+  : filterInvalidLinks(searchResults.mergedResults, healthCache.value, validityTime.value));
+const mediaTagsVersion = ref<number>();
+const selectedMediaTags = ref<string[]>([]);
+const mediaFilterEnabled = ref(true);
+const mediaCounts = computed(() => mediaTagsVersion.value === 1
+  ? countMediaTags(filteredLinks.value.visible) : {});
+const displayedResults = computed(() => mediaFilterEnabled.value && mediaTagsVersion.value === 1
+  ? filterMediaTags(filteredLinks.value.visible, selectedMediaTags.value)
+  : filteredLinks.value.visible);
+const activeDisk = ref('');
+const displayedTotal = computed(() => Object.values(displayedResults.value)
+  .reduce((total, items) => total + items.length, 0));
+
+watch(() => filteredLinks.value.nextExpiry, (expiry, _, onCleanup) => {
+  if (!Number.isFinite(expiry)) return;
+  const timer = window.setTimeout(() => { validityTime.value = Date.now(); }, Math.max(0, expiry - Date.now()));
+  onCleanup(() => window.clearTimeout(timer));
+});
+
+const updateLinkHealth = (records: LinkHealthCacheMap) => {
+  validityTime.value = Date.now();
+  healthCache.value = { ...pruneExpiredHealthCache(healthCache.value), ...records };
+  persistLinkHealthCache(healthCache.value);
+};
 
 // 搜索时间
 const searchTime = ref<number | undefined>(undefined);
@@ -36,10 +63,9 @@ const searchTime = ref<number | undefined>(undefined);
 // 后台更新状态
 const isUpdating = ref(false);
 const updateCount = ref(0);
-const updateTimer = ref<number | null>(null);
-const secondSearchTimeout = ref<number | null>(null);
-const thirdSearchTimeout = ref<number | null>(null);
-const fourthSearchTimeout = ref<number | null>(null);
+let searchGeneration = 0;
+const resultGeneration = ref(0);
+let updateTimeout: number | undefined;
 const lastSearchParams = ref<SearchParams | null>(null);
 const showExportModal = ref(false);
 const navHeaderRef = ref<HTMLElement | null>(null);
@@ -63,45 +89,17 @@ const hasSearched = ref(false);
 // 是否正在进行后台搜索（包括初始搜索和后续更新）
 const isActivelySearching = ref(false);
 const hasExportableResults = computed(() => {
-  return Object.values(searchResults.mergedResults || {}).some(items => Array.isArray(items) && items.length > 0);
+  return displayedTotal.value > 0;
 });
-const exportableDiskTypes = computed(() => {
-  return Object.keys(searchResults.mergedResults || {}).filter(key => {
-    const items = searchResults.mergedResults[key];
-    return Array.isArray(items) && items.length > 0;
-  });
-});
-
-// 强制刷新逻辑
-let forceRefreshPending = false;
+const exportableDiskTypes = computed(() => Object.keys(displayedResults.value));
 
 // 当前页面状态
-const currentPage = ref<'search' | 'status' | 'docs' | 'accounts' | 'qqpd' | 'gying' | 'panlian' | 'weibo' | 'woniu'>('search');
+const currentPage = ref<'search' | 'status' | 'docs'>('search');
 
 // 登录状态
 const showLogin = ref(false);
 const isAuthenticated = ref(false);
 const currentUsername = ref('');
-
-// QQPD插件状态
-const isQQPDEnabled = ref(false);
-
-// Gying插件状态
-const isGyingEnabled = ref(false);
-
-// 盘链插件状态
-const isPanlianEnabled = ref(false);
-
-// Weibo插件状态
-const isWeiboEnabled = ref(false);
-
-// 蜗牛
-const isWoniuEnabled = ref(false);
-
-// 检查是否有需要账号管理的服务
-const hasAccountServices = computed(() => {
-  return isQQPDEnabled.value || isGyingEnabled.value || isPanlianEnabled.value || isWeiboEnabled.value || isWoniuEnabled.value;
-});
 
 // 页面切换
 const switchToStatus = () => {
@@ -112,48 +110,7 @@ const switchToDocs = () => {
   currentPage.value = 'docs';
 };
 
-const switchToAccounts = () => {
-  currentPage.value = 'accounts';
-};
-
-const switchToQQPD = () => {
-  currentPage.value = 'qqpd';
-};
-
-const switchToGying = () => {
-  currentPage.value = 'gying';
-};
-
-const switchToPanlian = () => {
-  currentPage.value = 'panlian';
-};
-
-const switchToWeibo = () => {
-  currentPage.value = 'weibo';
-};
-
-const switchToWoniu = () => {
-  currentPage.value = 'woniu';
-};
-
-// 从账号中心导航到具体服务
-const handleAccountNavigate = (service: 'qqpd' | 'gying' | 'panlian' | 'weibo' | 'woniu') => {
-  if (service === 'qqpd') {
-    switchToQQPD();
-  } else if (service === 'gying') {
-    switchToGying();
-  } else if (service === 'panlian') {
-    switchToPanlian();
-  } else if (service === 'weibo') {
-    switchToWeibo();
-  } else if (service === 'woniu') {
-    switchToWoniu();
-  }
-};
-
-
-
-// 初始化后端健康状态（应用启动时调用一次）
+// 应用启动或观影会话变更时同步可用来源
 const initBackendHealth = async () => {
   try {
     backendHealth.value = await getHealth();
@@ -163,141 +120,101 @@ const initBackendHealth = async () => {
   }
 };
 
-// 检查配置（优先使用用户设置，否则使用后端默认缓存）
-const checkConfig = () => {
-  try {
-    const savedChannels = localStorage.getItem('pansou_channels');
-    const savedPlugins = localStorage.getItem('pansou_plugins');
-    
-    // 如果用户已手动设置，使用用户设置
-    if (savedChannels !== null || savedPlugins !== null) {
-      return {
-        channels: savedChannels ? JSON.parse(savedChannels) : [],
-        plugins: savedPlugins ? JSON.parse(savedPlugins) : []
-      };
-    }
-    
-    // 如果用户未设置，使用缓存的后端配置
-    if (backendHealth.value) {
-      return {
-        channels: backendHealth.value.channels || [],
-        plugins: backendHealth.value.plugins || []
-      };
-    }
-    
-    return { channels: [], plugins: [] };
-  } catch (err) {
-    console.error('检查配置失败:', err);
-    return { channels: [], plugins: [] };
-  }
-};
-
 // 处理搜索
 const handleSearch = async (params: SearchParams) => {
-  // 停止之前的更新
   stopUpdate();
+  const generation = searchGeneration;
+  resultGeneration.value = generation;
+  const startTime = Date.now();
+  if (lastSearchParams.value?.kw !== params.kw) selectedMediaTags.value = [];
+  const followUpParams = { ...params };
+  delete followUpParams.refresh;
+  lastSearchParams.value = followUpParams;
 
-  // 先保存用户输入的原始参数，不带 refresh
-  lastSearchParams.value = { ...params };
-
-  // 强制刷新: 只影响本次请求参数
-  let innerParams = { ...params };
-  if (forceRefreshPending) {
-    innerParams.refresh = true;
-    forceRefreshPending = false;
-  }
-
-  // 标记状态
   hasSearched.value = true;
   isActivelySearching.value = true;
   loading.value = true;
-
-  // 清空之前的搜索结果
   searchResults.total = 0;
   searchResults.mergedResults = {};
+  mediaTagsVersion.value = undefined;
   searchTime.value = undefined;
+  updateCount.value = 0;
 
-  const startTime = Date.now();
-
-  // 配置
-  const config = checkConfig();
-  const hasChannels = config.channels.length > 0;
-  const hasPlugins = config.plugins.length > 0;
-
-  try {
-    // 只用 innerParams，确保 refresh 只传一次
-    const userParams: SearchParams = { ...innerParams };
-    
-    // 如果同时启用了TG和插件，立即发起后台预热搜索（忽略结果）
-    if (hasChannels && hasPlugins) {
-      const preloadParams: SearchParams = { 
-        ...lastSearchParams.value,
-        src: 'all'  // 后台预热搜索使用 all
-      };
-      
-      // 后台预热搜索，仅用于触发后端插件异步缓存，不处理结果
-      search(preloadParams)
-        .catch(error => {
-          console.warn('后台预热搜索失败（不影响主搜索）:', error);
-        });
-    }
-    
-    // 先发起第一次搜索请求（显示结果）
-    search(userParams)
-      .then(firstResponse => {
-        
-        if (firstResponse && firstResponse.total !== undefined) {
-          // 使用第一次搜索结果进行显示
-          updateSearchResults(firstResponse);
-          searchTime.value = Date.now() - startTime;
-          // 第一次搜索完成后，关闭加载状态
-          loading.value = false;
-          
-          // 根据配置决定是否需要后续搜索：
-          // 1. 同时启用tg和plugin：需要第二次、第三次搜索（src=all）
-          // 2. 只启用tg：不需要后续搜索
-          // 3. 只启用plugin：需要第二次、第三次搜索（src=plugin）
-          if (hasPlugins) {
-            // 只要启用了插件，就需要后续搜索（插件是异步的）
-            // 记录第一次搜索完成时间
-            const firstSearchCompleteTime = Date.now();
-            
-            // 开始第二次搜索
-            startSecondAllSearch(firstSearchCompleteTime);
-          } else {
-            // 只有TG或都没有，不需要后续搜索，标记搜索完成
-            isActivelySearching.value = false;
-          }
-        } else {
-          console.error('第一次搜索结果格式不正确:', firstResponse);
-          loading.value = false;
-          isActivelySearching.value = false;
-        }
-      })
-      .catch(error => {
-        console.error('第一次搜索出错:', error);
-        loading.value = false;
-        isActivelySearching.value = false;
-      });
-    
-    // 设置一个超时，确保即使搜索很慢，UI也不会一直处于加载状态
-    setTimeout(() => {
-      if (loading.value) {
-        loading.value = false;
-      }
-    }, 5000); // 5秒后如果还在加载，则关闭加载状态
-    
-  } catch (error) {
-    console.error('搜索初始化出错:', error);
+  const showResults = (response: SearchResponse) => {
+    updateSearchResults(response);
+    if (response.total > 0) searchTime.value ??= Date.now() - startTime;
+  };
+  const finish = () => {
+    searchTime.value ??= Date.now() - startTime;
     loading.value = false;
-    isActivelySearching.value = false;
-  }
+    stopUpdate();
+  };
+
+  // 给缓存命中的全量响应留出时间，慢查询才需要 TG 预览。
+  let receivedFull = false;
+  const previewTG = async () => {
+    try {
+      const response = await search({ ...followUpParams, src: 'tg' });
+      if (generation !== searchGeneration || receivedFull || !response.total) return;
+      loading.value = false;
+      showResults(response);
+    } catch (error) {
+      if (generation === searchGeneration) console.warn('TG 搜索失败:', error);
+    }
+  };
+  const firstSearch = search(params);
+  let preview: Promise<void> | undefined;
+  const canPreview = params.src === 'all' && params.channels && params.plugins;
+  const previewTimer = canPreview ? window.setTimeout(() => {
+    if (generation === searchGeneration) preview = previewTG();
+  }, 150) : undefined;
+
+  // 每次收到全量响应后再计时，给后台采集和缓存写入留出时间。
+  const delays = [2000, 3000, 3000];
+  const receiveResults = async (request: Promise<SearchResponse>) => {
+    try {
+      const response = await request;
+      window.clearTimeout(previewTimer);
+      if (generation !== searchGeneration) return;
+      receivedFull = true;
+      loading.value = false;
+      showResults(response);
+
+      // 已结束的 partial 也能命中缓存。旧版后端缺少来源状态时沿用原有补查次数。
+      const sources = Object.values(response.sources ?? {});
+      const pending = response.pending_sources !== undefined
+        ? response.pending_sources > 0
+        : sources.length > 0
+          ? sources.some(source => source.state === 'running' || (source.pending ?? 0) > 0)
+          : Boolean(params.plugins);
+      const delay = delays[updateCount.value];
+      if (!pending || delay === undefined || Date.now() - startTime + delay >= 45000) {
+        finish();
+        return;
+      }
+      isUpdating.value = true;
+      updateTimeout = window.setTimeout(() => {
+        if (generation !== searchGeneration) return;
+        updateCount.value += 1;
+        void receiveResults(search(followUpParams));
+      }, delay);
+    } catch (error) {
+      window.clearTimeout(previewTimer);
+      if (generation !== searchGeneration) return;
+      if (request === firstSearch && canPreview) await (preview ?? previewTG());
+      if (generation !== searchGeneration) return;
+      console.error('搜索失败:', error);
+      finish();
+    }
+  };
+  await receiveResults(firstSearch);
 };
 
-// 搜索完成处理
-const handleSearchComplete = () => {
-  // 只处理UI相关的状态，不影响搜索流程
-};
+watch(validity, (value) => {
+  const params = lastSearchParams.value;
+  if (!hasSearched.value || !params || params.validity === value) return;
+  void handleSearch({ ...params, validity: value });
+});
 
 // 应用关键词过滤（后端filter参数已经处理，这里保留作为备用）
 const applyKeywordFilter = (results: any, filterStr: string) => {
@@ -305,8 +222,8 @@ const applyKeywordFilter = (results: any, filterStr: string) => {
   
   try {
     const filter = JSON.parse(filterStr);
-    const includeKeywords = (filter.include || []).map((k: string) => k.toLowerCase());
-    const excludeKeywords = (filter.exclude || []).map((k: string) => k.toLowerCase());
+    const includeKeywords: string[] = (filter.include || []).map((k: string) => k.toLowerCase());
+    const excludeKeywords: string[] = (filter.exclude || []).map((k: string) => k.toLowerCase());
     
     if (includeKeywords.length === 0 && excludeKeywords.length === 0) {
       return results;
@@ -356,8 +273,10 @@ const applyKeywordFilter = (results: any, filterStr: string) => {
 // 更新搜索结果
 const updateSearchResults = (response: SearchResponse) => {
   if (!response) return;
+  validityTime.value = Date.now();
   
   searchResults.total = response.total || 0;
+  mediaTagsVersion.value = response.tags_version;
   
   if (response.merged_by_type) {
     let results = { ...response.merged_by_type };
@@ -523,7 +442,7 @@ const buildExportRows = () => {
   const rows: FullExportRow[] = [];
   const selectedSet = new Set((exportSettings.value.selectedDiskTypes || []).filter(Boolean));
 
-  Object.entries(searchResults.mergedResults || {}).forEach(([diskTypeKey, items]) => {
+  Object.entries(displayedResults.value).forEach(([diskTypeKey, items]) => {
     if (!Array.isArray(items)) return;
     if (!exportSettings.value.allDiskTypesSelected && !selectedSet.has(diskTypeKey)) return;
 
@@ -592,7 +511,7 @@ const buildJsonExportContent = (rows: FullExportRow[]) => {
 
   const meta = {
     keyword: lastSearchParams.value?.kw || '',
-    total: searchResults.total,
+    total: displayedTotal.value,
     exportedAt: new Date().toISOString(),
     fields: [...selectedFields, 'url', 'password'],
     groupedByDiskType: true,
@@ -703,217 +622,27 @@ const updateMobileSearchResultsHeight = () => {
   mobileSearchResultsHeight.value = availableHeight > 0 ? `${availableHeight}px` : '';
 };
 
+const mobileLayout = ref(window.innerWidth <= 768);
 const syncMobileSearchLayout = () => {
+  mobileLayout.value = window.innerWidth <= 768;
   nextTick(() => {
     updateMobileSearchResultsHeight();
   });
 };
 
 watch(
-  () => [currentPage.value, hasSearched.value, loading.value, searchResults.total, isActivelySearching.value],
+  () => [currentPage.value, hasSearched.value, loading.value, searchResults.total, isActivelySearching.value, mediaTagsVersion.value, mediaFilterEnabled.value, displayedTotal.value],
   () => {
     syncMobileSearchLayout();
   },
   { deep: true }
 );
 
-// 根据配置计算第二次、第三次搜索的src参数
-const calculateSrcForFullSearch = (): 'all' | 'tg' | 'plugin' => {
-  try {
-    const config = checkConfig();
-    const hasChannels = config.channels.length > 0;
-    const hasPlugins = config.plugins.length > 0;
-    
-    // 根据完整配置决定src
-    if (hasChannels && hasPlugins) {
-      return 'all';     // 都有，使用all（第一次已用tg，现在搜索全部）
-    } else if (!hasChannels && hasPlugins) {
-      return 'plugin';  // 只有插件
-    } else if (hasChannels && !hasPlugins) {
-      return 'tg';      // 只有TG频道（理论上不应该走到这里，因为只有TG时不会有后续搜索）
-    }
-    return 'all';       // 默认
-  } catch (err) {
-    console.error('计算src参数失败:', err);
-    return 'all';
-  }
-};
-
-// 开始第二次搜索
-const startSecondAllSearch = (firstSearchCompleteTime: number) => {
-  if (!lastSearchParams.value) return;
-  
-  isUpdating.value = true;
-  isActivelySearching.value = true;
-  updateCount.value = 1;
-  
-  // 第二次搜索：根据完整配置设置src
-  const src = calculateSrcForFullSearch();
-  const userParams: SearchParams = { 
-    ...lastSearchParams.value,
-    src: src  // 使用完整配置的src
-  };
-  
-  // 计算需要等待的时间，确保与第一次搜索至少间隔2秒
-  const currentTime = Date.now();
-  const timeElapsedSinceFirstSearch = currentTime - firstSearchCompleteTime;
-  const delayForSecondSearch = Math.max(0, 2000 - timeElapsedSinceFirstSearch);
-  
-  // 执行第二次搜索
-  const executeSecondSearch = async () => {
-    if (!lastSearchParams.value) {
-      stopUpdate();
-      return;
-    }
-    
-    try {
-      const response = await search(userParams);
-      
-      // 更新结果
-      if (response && response.total >= searchResults.total) {
-        updateSearchResults(response);
-      }
-      
-      // 记录第二次搜索完成时间
-      const secondSearchCompleteTime = Date.now();
-      
-      // 开始第三次搜索
-      startThirdAllSearch(secondSearchCompleteTime);
-    } catch (error) {
-      console.error('第二次搜索出错:', error);
-      stopUpdate();
-    }
-  };
-  
-  // 设置定时器，在适当的时间执行第二次搜索
-  secondSearchTimeout.value = window.setTimeout(executeSecondSearch, delayForSecondSearch);
-};
-
-// 开始第三次搜索
-const startThirdAllSearch = (secondSearchCompleteTime: number) => {
-  if (!lastSearchParams.value) return;
-  
-  updateCount.value = 2;
-  
-  // 第三次搜索：根据完整配置设置src
-  const src = calculateSrcForFullSearch();
-  const userParams: SearchParams = { 
-    ...lastSearchParams.value,
-    src: src  // 使用完整配置的src
-  };
-  
-  // 计算需要等待的时间，确保与第二次搜索至少间隔3秒
-  const currentTime = Date.now();
-  const timeElapsedSinceSecondSearch = currentTime - secondSearchCompleteTime;
-  const delayForThirdSearch = Math.max(0, 3000 - timeElapsedSinceSecondSearch);
-  
-  // 执行第三次搜索
-  const executeThirdSearch = async () => {
-    if (!lastSearchParams.value) {
-      stopUpdate();
-      return;
-    }
-    
-    try {
-      const response = await search(userParams);
-      
-      // 更新结果
-      if (response && response.total >= searchResults.total) {
-        updateSearchResults(response);
-      }
-      
-      // 记录第三次搜索完成时间
-      const thirdSearchCompleteTime = Date.now();
-      
-      // 检查是否需要第四次搜索（只有启用插件时才需要）
-      const config = checkConfig();
-      const hasPlugins = config.plugins.length > 0;
-      
-      if (hasPlugins) {
-        // 开始第四次搜索
-        startFourthAllSearch(thirdSearchCompleteTime);
-      } else {
-        // 没有插件，完成所有搜索
-        stopUpdate();
-      }
-    } catch (error) {
-      console.error('第三次搜索出错:', error);
-      stopUpdate();
-    }
-  };
-  
-  // 设置定时器，在适当的时间执行第三次搜索
-  thirdSearchTimeout.value = window.setTimeout(executeThirdSearch, delayForThirdSearch);
-};
-
-// 开始第四次搜索
-const startFourthAllSearch = (thirdSearchCompleteTime: number) => {
-  if (!lastSearchParams.value) return;
-  
-  updateCount.value = 3;
-  
-  // 第四次搜索：根据完整配置设置src
-  const src = calculateSrcForFullSearch();
-  const userParams: SearchParams = { 
-    ...lastSearchParams.value,
-    src: src  // 使用完整配置的src
-  };
-  
-  // 计算需要等待的时间，确保与第三次搜索至少间隔3秒
-  const currentTime = Date.now();
-  const timeElapsedSinceThirdSearch = currentTime - thirdSearchCompleteTime;
-  const delayForFourthSearch = Math.max(0, 3000 - timeElapsedSinceThirdSearch);
-  
-  // 执行第四次搜索
-  const executeFourthSearch = async () => {
-    if (!lastSearchParams.value) {
-      stopUpdate();
-      return;
-    }
-    
-    try {
-      const response = await search(userParams);
-      
-      // 更新结果
-      if (response && response.total >= searchResults.total) {
-        updateSearchResults(response);
-      }
-    } catch (error) {
-      console.error('第四次搜索出错:', error);
-    } finally {
-      // 完成所有搜索，停止更新
-      stopUpdate();
-    }
-  };
-  
-  // 设置定时器，在适当的时间执行第四次搜索
-  fourthSearchTimeout.value = window.setTimeout(executeFourthSearch, delayForFourthSearch);
-};
-
 // 停止后台更新
 const stopUpdate = () => {
-  // 清除所有定时器
-  if (updateTimer.value) {
-    clearInterval(updateTimer.value);
-    updateTimer.value = null;
-  }
-  
-  if (secondSearchTimeout.value) {
-    clearTimeout(secondSearchTimeout.value);
-    secondSearchTimeout.value = null;
-  }
-  
-  if (thirdSearchTimeout.value) {
-    clearTimeout(thirdSearchTimeout.value);
-    thirdSearchTimeout.value = null;
-  }
-  
-  if (fourthSearchTimeout.value) {
-    clearTimeout(fourthSearchTimeout.value);
-    fourthSearchTimeout.value = null;
-  }
-  
-  // 标记搜索已结束
+  searchGeneration += 1;
+  window.clearTimeout(updateTimeout);
+  updateTimeout = undefined;
   isUpdating.value = false;
   isActivelySearching.value = false;
 };
@@ -937,6 +666,8 @@ const resetToInitial = () => {
   loading.value = false;
   searchResults.total = 0;
   searchResults.mergedResults = {};
+  mediaTagsVersion.value = undefined;
+  selectedMediaTags.value = [];
   searchTime.value = undefined;
   isUpdating.value = false;
   updateCount.value = 0;
@@ -982,6 +713,9 @@ const checkAuth = async () => {
 
 // 监听401事件
 const handleAuthRequired = () => {
+  resetToInitial();
+  currentUsername.value = '';
+  isAuthenticated.value = false;
   showLogin.value = true;
 };
 
@@ -998,213 +732,33 @@ const handleLogout = async () => {
   }
 };
 
-// 检查QQPD插件是否显示（后端支持时默认显示，除非用户主动禁用）
-const checkQQPDPlugin = () => {
-  try {
-    // 1. 检查后端是否支持QQPD（使用缓存的健康状态）
-    const backendSupportsQQPD = backendHealth.value?.plugins?.includes('qqpd') || false;
-    
-    // 2. 如果后端不支持，直接隐藏
-    if (!backendSupportsQQPD) {
-      isQQPDEnabled.value = false;
-      return;
-    }
-    
-    // 3. 检查用户配置
-    try {
-      const savedPlugins = localStorage.getItem('pansou_plugins');
-      
-      if (savedPlugins === null) {
-        // 用户从未保存过配置，默认启用（后端支持即显示）
-        isQQPDEnabled.value = true;
-      } else {
-        // 用户保存过配置，按用户配置来
-        const plugins = JSON.parse(savedPlugins);
-        isQQPDEnabled.value = Array.isArray(plugins) && plugins.includes('qqpd');
-      }
-    } catch (err) {
-      console.error('读取用户插件配置失败:', err);
-      // 解析失败时，默认启用
-      isQQPDEnabled.value = true;
-    }
-  } catch (error) {
-    console.error('检查QQPD插件失败:', error);
-    isQQPDEnabled.value = false;
-  }
-};
-
-// 检查Gying插件是否启用
-const checkGyingPlugin = () => {
-  try {
-    // 1. 检查后端是否支持Gying（使用缓存的健康状态）
-    const backendSupportsGying = backendHealth.value?.plugins?.includes('gying') || false;
-    
-    // 2. 如果后端不支持，直接隐藏
-    if (!backendSupportsGying) {
-      isGyingEnabled.value = false;
-      return;
-    }
-    
-    // 3. 检查用户配置
-    try {
-      const savedPlugins = localStorage.getItem('pansou_plugins');
-      
-      if (savedPlugins === null) {
-        // 用户从未保存过配置，默认启用（后端支持即显示）
-        isGyingEnabled.value = true;
-      } else {
-        // 用户保存过配置，按用户配置来
-        const plugins = JSON.parse(savedPlugins);
-        isGyingEnabled.value = Array.isArray(plugins) && plugins.includes('gying');
-      }
-    } catch (err) {
-      console.error('读取用户插件配置失败:', err);
-      // 解析失败时，默认启用
-      isGyingEnabled.value = true;
-    }
-  } catch (error) {
-    console.error('检查Gying插件失败:', error);
-    isGyingEnabled.value = false;
-  }
-};
-
-// 检查盘链插件是否启用
-const checkPanlianPlugin = () => {
-  try {
-    const backendSupportsPanlian = backendHealth.value?.plugins?.includes('panlian') || false;
-
-    if (!backendSupportsPanlian) {
-      isPanlianEnabled.value = false;
-      return;
-    }
-
-    try {
-      const savedPlugins = localStorage.getItem('pansou_plugins');
-
-      if (savedPlugins === null) {
-        isPanlianEnabled.value = true;
-      } else {
-        const plugins = JSON.parse(savedPlugins);
-        isPanlianEnabled.value = Array.isArray(plugins) && plugins.includes('panlian');
-      }
-    } catch (err) {
-      console.error('读取用户插件配置失败:', err);
-      isPanlianEnabled.value = true;
-    }
-  } catch (error) {
-    console.error('检查Panlian插件失败:', error);
-    isPanlianEnabled.value = false;
-  }
-};
-
-// 检查Weibo插件是否启用
-const checkWeiboPlugin = () => {
-  try {
-    const backendSupportsWeibo = backendHealth.value?.plugins?.includes('weibo') || false;
-    
-    if (!backendSupportsWeibo) {
-      isWeiboEnabled.value = false;
-      return;
-    }
-    
-    try {
-      const savedPlugins = localStorage.getItem('pansou_plugins');
-      
-      if (savedPlugins === null) {
-        isWeiboEnabled.value = true;
-      } else {
-        const plugins = JSON.parse(savedPlugins);
-        isWeiboEnabled.value = Array.isArray(plugins) && plugins.includes('weibo');
-      }
-    } catch (err) {
-      console.error('读取用户插件配置失败:', err);
-      isWeiboEnabled.value = true;
-    }
-  } catch (error) {
-    console.error('检查Weibo插件失败:', error);
-    isWeiboEnabled.value = false;
-  }
-};
-
-// 检查蜗牛插件是否启用
-const checkWoniuPlugin = () => {
-  try {
-    const backendSupportsWoniu = backendHealth.value?.plugins?.includes('woniu') || false;
-
-    if (!backendSupportsWoniu) {
-      isWoniuEnabled.value = false;
-      return;
-    }
-
-    try {
-      const savedPlugins = localStorage.getItem('pansou_plugins');
-
-      if (savedPlugins === null) {
-        isWoniuEnabled.value = true;
-      } else {
-        const plugins = JSON.parse(savedPlugins);
-        isWoniuEnabled.value = Array.isArray(plugins) && plugins.includes('woniu');
-      }
-    } catch (err) {
-      console.error('读取用户插件配置失败:', err);
-      isWoniuEnabled.value = true;
-    }
-  } catch (error) {
-    console.error('检查蜗牛插件失败:', error);
-    isWoniuEnabled.value = false;
-  }
-};
-
-// 监听localStorage变化，当用户配置改变时更新插件状态
+// 同步其他窗口的登录状态
 const handleStorageChange = (e: StorageEvent) => {
-  // 只关心插件配置的变化
-  if (e.key === 'pansou_plugins') {
-    checkQQPDPlugin();
-    checkGyingPlugin();
-    checkPanlianPlugin();
-    checkWeiboPlugin();
-    checkWoniuPlugin();
+  if (e.key === 'auth_token' || e.key === 'auth_username' || e.key === null) {
+    resetToInitial();
+    void checkAuth();
   }
-};
-
-// 自定义事件：当用户在配置页保存设置时触发
-const handleConfigSaved = () => {
-  checkQQPDPlugin();
-  checkGyingPlugin();
-  checkPanlianPlugin();
-  checkWeiboPlugin();
-  checkWoniuPlugin();
 };
 
 // 强制刷新处理
 const handleForceRefresh = () => {
-  if (loading.value) return;
-  forceRefreshPending = true;
-  // 复用handleSearch最近一次参数
-  if (lastSearchParams.value) {
-    handleSearch({ ...lastSearchParams.value });
+  if (!loading.value && lastSearchParams.value) {
+    handleSearch({ ...lastSearchParams.value, refresh: true });
   }
 };
 
 // 组件加载时初始化
 onMounted(async () => {
-  // 首先初始化后端健康状态（只调用一次）
+  // 首先初始化后端健康状态
   await initBackendHealth();
   loadExportSettings();
   syncMobileSearchLayout();
   
   // 然后初始化其他状态
   checkAuth();
-  checkQQPDPlugin();
-  checkGyingPlugin();
-  checkPanlianPlugin();
-  checkWeiboPlugin();
-  checkWoniuPlugin();
-  
   // 监听事件
   window.addEventListener('auth:required', handleAuthRequired);
   window.addEventListener('storage', handleStorageChange);
-  window.addEventListener('config:saved', handleConfigSaved);
   window.addEventListener('resize', syncMobileSearchLayout);
 });
 
@@ -1213,7 +767,6 @@ onUnmounted(() => {
   stopUpdate();
   window.removeEventListener('auth:required', handleAuthRequired);
   window.removeEventListener('storage', handleStorageChange);
-  window.removeEventListener('config:saved', handleConfigSaved);
   window.removeEventListener('resize', syncMobileSearchLayout);
 });
 </script>
@@ -1232,24 +785,34 @@ onUnmounted(() => {
     <!-- 导航栏 -->
     <nav ref="navHeaderRef" class="nav-header backdrop-blur-md bg-background/80 border-b border-border">
       <div class="container mx-auto px-4 h-16 flex items-center justify-between">
-        <div class="flex items-center gap-3 cursor-pointer" @click="switchToSearch">
-          <div class="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-            <svg class="w-5 h-5 text-primary-foreground" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
-            </svg>
-          </div>
-          <div>
-            <h1 class="text-xl font-bold">PanSou</h1>
-          </div>
+        <button type="button" class="flex items-center gap-3 shrink-0" aria-label="PanSou 搜索首页" @click="switchToSearch">
+          <img src="@/assets/pansou-logo.svg" class="w-10 h-10" alt="" />
+          <span v-if="!mobileLayout || currentPage !== 'search'" class="brand-name">PanSou</span>
+        </button>
+
+        <div v-if="currentPage === 'search'" id="header-search">
+          <SearchForm
+            v-model:keyword="searchKeyword"
+            v-model:validity="validity"
+            v-model:media-filter-enabled="mediaFilterEnabled"
+            :backend-health="backendHealth"
+            :loading="loading"
+            @search="handleSearch"
+          >
+            <template v-if="hasSearched" #actions>
+              <button v-if="hasExportableResults" :disabled="loading" @click="openExportModal">批量导出</button>
+              <button :disabled="loading" @click="handleForceRefresh">强制刷新</button>
+            </template>
+          </SearchForm>
         </div>
-        
         <!-- 导航菜单 -->
         <nav class="flex items-center gap-2">
-          <button 
+          <button
+            v-if="currentPage !== 'search'"
             @click="switchToSearch"
             class="nav-button"
-            :class="{ 'active': currentPage === 'search' }"
             title="搜索"
+            aria-label="返回搜索页"
           >
             <span class="nav-icon">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1262,7 +825,7 @@ onUnmounted(() => {
             @click="switchToStatus"
             class="nav-button"
             :class="{ 'active': currentPage === 'status' }"
-            title="配置"
+            title="配置" aria-label="配置"
           >
             <span class="nav-icon">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1272,50 +835,38 @@ onUnmounted(() => {
             </span>
             <span class="nav-text">配置</span>
           </button>
-          <button 
-            @click="switchToDocs"
-            class="nav-button"
-            :class="{ 'active': currentPage === 'docs' }"
-            title="API文档"
-          >
-            <span class="nav-icon">
-              <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                <!-- 文档外框 -->
-                <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M14 2v6h6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                <!-- API文字 -->
-                <text x="12" y="15" font-size="6" font-weight="bold" text-anchor="middle" fill="currentColor" font-family="Arial, sans-serif">API</text>
-              </svg>
-            </span>
-            <span class="nav-text">API</span>
-          </button>
-          <button 
-            v-if="hasAccountServices"
-            @click="switchToAccounts"
-            class="nav-button"
-            :class="{ 'active': currentPage === 'accounts' || currentPage === 'qqpd' || currentPage === 'gying' || currentPage === 'panlian' || currentPage === 'weibo' || currentPage === 'woniu' }"
-            title="账号管理"
-          >
-            <span class="nav-icon">
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/>
-              </svg>
-            </span>
-            <span class="nav-text">账号</span>
-          </button>
-          <button 
-            v-if="isAuthenticated"
-            @click="handleLogout"
-            class="nav-button logout-button"
-            :title="'退出登录 (当前用户: ' + currentUsername + ')'"
-          >
-            <span class="nav-icon">
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path>
-              </svg>
-            </span>
-            <span class="nav-text">退出</span>
-          </button>
+          <Teleport defer to="#footer-actions" :disabled="!mobileLayout">
+            <button
+              @click="switchToDocs"
+              :class="{ 'nav-button': !mobileLayout, active: currentPage === 'docs' }"
+              title="API文档" aria-label="API文档"
+            >
+              <span class="nav-icon">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                  <!-- 文档外框 -->
+                  <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M14 2v6h6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                  <!-- API文字 -->
+                  <text x="12" y="15" font-size="6" font-weight="bold" text-anchor="middle" fill="currentColor" font-family="Arial, sans-serif">API</text>
+                </svg>
+              </span>
+              <span class="nav-text">API</span>
+            </button>
+            <button
+              v-if="isAuthenticated"
+              aria-label="退出登录"
+              @click="handleLogout"
+              class="logout-button" :class="{ 'nav-button': !mobileLayout }"
+              :title="'退出登录 (当前用户: ' + currentUsername + ')'"
+            >
+              <span class="nav-icon">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path>
+                </svg>
+              </span>
+              <span class="nav-text">退出</span>
+            </button>
+          </Teleport>
         </nav>
       </div>
     </nav>
@@ -1323,35 +874,32 @@ onUnmounted(() => {
     <!-- 主要内容区域 -->
     <main
       ref="mainContentRef"
-      class="main-content container mx-auto px-4 py-8 flex-1"
-      :class="{ 'search-main': currentPage === 'search' }"
+      class="main-content container mx-auto px-4 pb-8 flex-1"
+      :class="{ 'search-main': currentPage === 'search', 'pt-8': currentPage !== 'docs' && currentPage !== 'search' }"
     >
       <!-- 搜索页面 -->
       <div v-if="currentPage === 'search'" class="search-page">
-        <!-- 搜索表单 -->
-        <div class="search-form-block mb-6">
-          <SearchForm 
-            :backend-health="backendHealth"
-            @search="handleSearch" 
-            @search-complete="handleSearchComplete"
-          />
+        <SearchStats
+          v-if="hasSearched || loading"
+          v-model:active-disk="activeDisk"
+          :total="displayedTotal"
+          :merged-results="displayedResults"
+          :search-time="searchTime"
+          :mobile="mobileLayout"
+        />
+
+        <MediaFilters
+          v-if="mediaFilterEnabled"
+          v-model:selected="selectedMediaTags"
+          :available="mediaTagsVersion === 1"
+          :counts="mediaCounts"
+          @layout="syncMobileSearchLayout"
+        />
+
+        <div v-if="mobileLayout && (hasSearched || loading)" class="mobile-summary">
+          共 {{ displayedTotal }} 个结果<span v-if="searchTime != null"> · {{ searchTime }}ms</span>
         </div>
-        
-        <!-- 搜索统计 -->
-        <div v-if="hasSearched || loading" class="search-stats-block mb-6">
-          <SearchStats 
-            :total="searchResults.total || 0" 
-            :mergedResults="searchResults.mergedResults || {}" 
-            :loading="loading"
-            :searchTime="searchTime"
-            :isUpdating="isUpdating"
-            :updateCount="updateCount"
-            :canExport="hasExportableResults"
-            @export-results="openExportModal"
-            @force-refresh="handleForceRefresh"
-          />
-        </div>
-        
+
         <!-- 搜索结果：结果区常驻，等待态由 ResultTabs 内部管理。
              此前这里是 v-if="loading" 与 v-else 两块互斥：4 秒窗口结束时 loading 转 false，
              整个结果块先卸载再重新挂载，新挂载的 LoadingOrbit 从第 0 帧开始播——
@@ -1366,8 +914,14 @@ onUnmounted(() => {
             maxHeight: mobileSearchResultsHeight
           } : undefined"
         >
-          <ResultTabs 
-            :mergedResults="searchResults.mergedResults || {}" 
+          <ResultTabs
+            v-model:active-disk="activeDisk"
+            :mergedResults="displayedResults"
+            :health-cache="healthCache"
+            :magnet-mode="!showLogin && backendHealth?.magnet_activity_version === 1 ? backendHealth.magnet_activity_mode : undefined"
+            :result-generation="resultGeneration"
+            :username="currentUsername"
+            @link-health="updateLinkHealth"
             :loading="loading"
             :hasSearched="hasSearched"
             :isActivelySearching="isActivelySearching"
@@ -1376,7 +930,7 @@ onUnmounted(() => {
 
         <ExportResultsModal
           :visible="showExportModal"
-          :total="searchResults.total || 0"
+          :total="displayedTotal"
           :settings="exportSettings"
           :available-disk-types="exportableDiskTypes"
           @close="closeExportModal"
@@ -1387,7 +941,7 @@ onUnmounted(() => {
       
       <!-- 配置页面 -->
       <div v-else-if="currentPage === 'status'" class="status-page">
-        <SearchConfig :backend-health="backendHealth" />
+        <SearchConfig :backend-health="backendHealth" @session-change="initBackendHealth" />
       </div>
       
       <!-- API文档页面 -->
@@ -1395,37 +949,6 @@ onUnmounted(() => {
         <ApiDocs />
       </div>
       
-      <!-- 账号管理中心页面 -->
-      <div v-else-if="currentPage === 'accounts'" class="accounts-page">
-        <AccountCenter 
-          :backend-health="backendHealth"
-          @navigate="handleAccountNavigate"
-        />
-      </div>
-      
-      <!-- QQ频道管理页面 -->
-      <div v-else-if="currentPage === 'qqpd'" class="qqpd-page">
-        <QQPDManager @back-to-center="switchToAccounts" />
-      </div>
-      
-      <!-- 观影管理页面 -->
-      <div v-else-if="currentPage === 'gying'" class="gying-page">
-        <GyingManager @back-to-center="switchToAccounts" />
-      </div>
-
-      <div v-else-if="currentPage === 'panlian'" class="panlian-page">
-        <PanlianManager @back-to-center="switchToAccounts" />
-      </div>
-      
-      <!-- 微博管理页面 -->
-      <div v-else-if="currentPage === 'weibo'" class="weibo-page">
-        <WeiboManager @back-to-center="switchToAccounts" />
-      </div>
-
-      <!-- 蜗牛管理页面 -->
-      <div v-else-if="currentPage === 'woniu'" class="woniu-page">
-        <WoniuManager @back-to-center="switchToAccounts" />
-      </div>
     </main>
     
     <!-- 页脚 -->
@@ -1434,8 +957,14 @@ onUnmounted(() => {
         <div class="flex items-center justify-center gap-4 text-sm text-muted-foreground">
           <span>© {{ new Date().getFullYear() }}-{{ new Date().getFullYear() + 10 }}</span>
           <a href="https://dm.xueximeng.com/" target="_blank" rel="noopener noreferrer" class="hover:text-foreground transition-colors">美漫资源共建</a>
-          <a href="/report.html" target="_blank" rel="noopener noreferrer" class="hover:text-foreground transition-colors">实时监控</a>
-          <a href="https://github.com/fish2018" target="_blank" rel="noopener noreferrer" class="hover:text-foreground transition-colors">
+          <div id="footer-actions"></div>
+          <a href="https://t.me/webhtv" target="_blank" rel="noopener noreferrer"
+             aria-label="Telegram @webhtv" title="Telegram @webhtv" class="hover:text-foreground transition-colors">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
+              <path d="M12 0a12 12 0 1 0 0 24 12 12 0 0 0 0-24ZM5.43 11.87c3.5-1.53 5.83-2.53 7-3.02 3.33-1.38 4.02-1.62 4.47-1.63.1 0 .32.02.47.14.12.1.16.24.17.34.02.1.04.32.02.49-.18 1.9-.96 6.5-1.36 8.62-.17.9-.5 1.2-.82 1.23-.7.07-1.22-.46-1.9-.91-1.05-.69-1.64-1.12-2.66-1.79-1.18-.78-.42-1.21.26-1.91.18-.19 3.25-2.98 3.31-3.24.01-.03.02-.15-.06-.21-.08-.07-.19-.05-.28-.03-.12.03-1.8 1.14-5.06 3.34-.48.33-.91.49-1.3.48-.43-.01-1.25-.24-1.86-.44-.76-.25-1.36-.38-1.31-.8.02-.22.32-.44.91-.66Z" />
+            </svg>
+          </a>
+          <a aria-label="GitHub" href="https://github.com/fish2018" target="_blank" rel="noopener noreferrer" class="hover:text-foreground transition-colors">
             <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 16 16">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
             </svg>
@@ -1462,8 +991,36 @@ onUnmounted(() => {
   z-index: 50;
 }
 
+.brand-name {
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 2.5rem;
+}
+
+#header-search {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 48rem;
+  margin-inline: clamp(1rem, 3vw, 3rem);
+}
+
+.main-content.search-main { padding-top: 0.625rem; }
+.mobile-summary {
+  text-align: right;
+  color: #858b97;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+@media (min-width: 769px) and (max-width: 1100px) {
+  .nav-header .nav-button { padding-inline: 0.625rem; }
+  .nav-text { display: none; }
+}
+
 /* 导航按钮样式 */
 .nav-button {
+  height: 2.5rem;
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -1537,7 +1094,10 @@ onUnmounted(() => {
   }
 }
 
+#footer-actions { display: contents; }
+
 @media (max-width: 768px) {
+  #header-search { margin-inline: 0.625rem; }
   .app-shell {
     --mobile-footer-height: calc(3.15rem + env(safe-area-inset-bottom));
     height: 100dvh;
@@ -1581,31 +1141,40 @@ onUnmounted(() => {
   }
 
   .footer-shell .container > div {
-    gap: 1rem;
-    font-size: 0.875rem;
+    gap: clamp(4px, 2vw, 12px);
+    white-space: nowrap;
+    font-size: clamp(12px, 3.4vw, 14px);
     line-height: 1.25;
     flex-wrap: nowrap;
     align-items: center;
   }
 
-  .search-page {
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
-    height: 100%;
-    min-height: 0;
-    gap: 1rem;
+  .footer-shell button,
+  .footer-shell a[aria-label] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 36px;
   }
 
-  /* 统计栏与表单块不能做 flex 容器：里面的 .card 是 flex 子项，会按内容宽度收缩成一小条。
-     只有结果块需要 flex（它内部自己管理高度与滚动）。 */
-  .search-form-block,
-  .search-stats-block {
-    margin-bottom: 0 !important;
+  .footer-shell button.active { color: hsl(var(--primary)); }
+
+  .main-content.search-main { padding-top: 1rem; }
+
+  .search-page {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
     min-height: 0;
+    gap: 12px;
   }
+
+  .search-page > * { flex-shrink: 0; }
 
   .search-results-block {
     display: flex;
+    flex: 1 1 auto;
     min-height: 0;
     overflow: hidden;
   }

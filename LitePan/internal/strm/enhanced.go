@@ -70,7 +70,8 @@ func scanEnhancedTask(
 	}
 	entries := inventory.Entries
 	dirDetails := describeEnhancedDirs(entries)
-	dirPaths, unresolved, err := resolveDirPaths(ctx, deps, task.AccountID, task.ParentID, dirDetails)
+	harvest := newScanHarvest(rules.syncMetadata)
+	dirPaths, unresolved, err := resolveDirPaths(ctx, deps, task.AccountID, task.ParentID, dirDetails, harvest.state.metadataDirs)
 	if err != nil {
 		return result, err
 	}
@@ -107,10 +108,16 @@ func scanEnhancedTask(
 		}
 	}
 
-	harvest := newScanHarvest(rules.syncMetadata)
 	state := harvest.state
 	state.cleanupBlockedReason = protectReason
 	state.cleanupScopes = []cleanupScope{{recursive: true}}
+	// 全量清单只含文件，按已解析的目录链补全清理保护所需的父子关系。
+	for _, dirs := range dirPaths {
+		for i, name := range dirs {
+			recordRemoteChildren(state.remoteChildren, dirs[:i], map[string]struct{}{SafeName(name): {}})
+		}
+		recordRemoteChildren(state.remoteChildren, dirs, nil)
+	}
 	if len(unresolved) > 0 {
 		totalFiles := 0
 		for _, detail := range unresolved {
@@ -139,7 +146,6 @@ func scanEnhancedTask(
 		if matchesDirKeywordRules(relDirs, rules.excludeDirs) {
 			continue
 		}
-		recordMetadataDirectory(state.metadataDirs, e.ParentID, relDirs)
 		classified := rules.classify(e.FileID, e.Name, e.Size, relDirs)
 		if classified.hasMedia {
 			harvest.candidates = append(harvest.candidates, classified.media)
@@ -203,8 +209,16 @@ func pruneDirCache(ctx context.Context, deps ScanDeps, task *domain.StrmTask, se
 }
 
 // 旧缓存缺少任务根 ID 时需重新查询。
-func resolveDirPaths(ctx context.Context, deps ScanDeps, accountID int64, rootID string, details map[string]unresolvedEnhancedDir) (map[string][]string, map[string]unresolvedEnhancedDir, error) {
+func resolveDirPaths(ctx context.Context, deps ScanDeps, accountID int64, rootID string, details map[string]unresolvedEnhancedDir, metadata map[string]metadataDirectory) (map[string][]string, map[string]unresolvedEnhancedDir, error) {
 	out := make(map[string][]string, len(details))
+	record := func(pid string, rel, ids []string) {
+		out[pid] = rel
+		if metadata != nil {
+			for i, id := range ids[len(ids)-len(rel)-1:] {
+				recordMetadataDirectory(metadata, id, rel[:i])
+			}
+		}
+	}
 	unresolved := make(map[string]unresolvedEnhancedDir)
 	ids := make([]string, 0, len(details))
 	for pid := range details {
@@ -232,7 +246,7 @@ func resolveDirPaths(ctx context.Context, deps ScanDeps, accountID int64, rootID
 		for _, pid := range batch {
 			entry := hit[pid]
 			if rel, ok := enhancedRelativeDirs(pid, rootID, entry.DirPath, entry.AncestorIDs); ok {
-				out[pid] = rel
+				record(pid, rel, entry.AncestorIDs)
 				continue
 			}
 			detail := details[pid]
@@ -246,7 +260,7 @@ func resolveDirPaths(ctx context.Context, deps ScanDeps, accountID int64, rootID
 					return nil, nil, fmt.Errorf("核实 STRM 目录 %s 失败：%w", pid, lookupErr)
 				}
 				if rel, ok := enhancedRelativeDirs(pid, rootID, path.Path, path.AncestorIDs); ok {
-					out[pid] = rel
+					record(pid, rel, path.AncestorIDs)
 					fresh = append(fresh, domain.StrmDirCacheEntry{
 						AccountID: accountID, DirID: pid, DirPath: path.Path, AncestorIDs: path.AncestorIDs, LastSeenAt: now,
 					})

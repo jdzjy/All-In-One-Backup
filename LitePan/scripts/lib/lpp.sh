@@ -59,14 +59,16 @@ PY
 }
 
 lpp_copy_layout() {
-  local staging="$1" plugin="$2" ui_source="$3"
+  local staging="$1" plugin="$2" ui_source="${3:-}"
   cp "./plugins/$plugin/manifest.json" "$staging/manifest.json"
   cp "./plugins/$plugin/README.md" "$staging/README.md"
   if [ -f "./plugins/$plugin/logo.png" ]; then
     cp "./plugins/$plugin/logo.png" "$staging/logo.png"
   fi
   mkdir -p "$staging/ui"
-  cp -R "./plugins/$plugin/$ui_source/." "$staging/ui/"
+  if [ -n "$ui_source" ]; then
+    cp -R "./plugins/$plugin/$ui_source/." "$staging/ui/"
+  fi
 }
 
 lpp_set_executables() {
@@ -89,16 +91,33 @@ PY
 }
 
 lpp_package() {
-  local staging="$1" output="$2" zip_date="$3"
-  mkdir -p "$(dirname "$output")"
-  python3 - "$staging" "$output" "$zip_date" <<'PY'
+  local staging="$1" zip_date="$2" dev_platform="${3:-}"
+  python3 - "$staging" "$zip_date" "$dev_platform" <<'PY'
+import json
 import pathlib
+import re
 import sys
 import zipfile
 
 staging = pathlib.Path(sys.argv[1])
-output = pathlib.Path(sys.argv[2])
-year, month, day = (int(value) for value in sys.argv[3].split("-"))
+year, month, day = (int(value) for value in sys.argv[2].split("-"))
+dev_platform = sys.argv[3]
+manifest = json.loads((staging / "manifest.json").read_text())
+plugin, version = manifest["id"], manifest["version"]
+minimum = manifest.get("min_host_version", "").removeprefix("v")
+version_pattern = r"[0-9]+\.[0-9]+(\.[0-9]+)?"
+if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,63}", plugin) or not re.fullmatch(version_pattern, version):
+    raise SystemExit("插件 ID 或版本号不合法")
+if minimum and not re.fullmatch(version_pattern, minimum):
+    raise SystemExit("主程序最低版本号不合法")
+folder = f"v{version}插件(需主程序v{minimum}版本及以上)" if minimum else version
+directory = pathlib.Path("dist") / folder
+name = f"{plugin}-{version}"
+if dev_platform:
+    directory /= "dev"
+    name += f"-{dev_platform}"
+directory.mkdir(parents=True, exist_ok=True)
+output = directory / f"{name}.lpp"
 with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
     for path in sorted(staging.rglob("*")):
         if not path.is_file():
@@ -113,4 +132,7 @@ if output.stat().st_size > 64 << 20:
     raise SystemExit(f"package exceeds 64 MiB: {output.stat().st_size}")
 print(f"built {output} ({output.stat().st_size / 1048576:.1f} MiB)")
 PY
+  if [ -z "$dev_platform" ]; then
+    cp plugins/README.md dist/插件说明.txt
+  fi
 }

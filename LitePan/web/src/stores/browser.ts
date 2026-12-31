@@ -215,8 +215,8 @@ export const useBrowserStore = defineStore("browser", () => {
 
   async function openFavorite(favorite: BrowserFavoriteItem) {
     const accountId = currentAccountId.value;
-    if (accountId == null) return;
-    await openDirectory(accountId, favorite.crumbs, { silent: true });
+    if (accountId == null || loading.value) return;
+    await openDirectory(accountId, favorite.crumbs);
   }
 
   async function ensureValidCurrentAccount() {
@@ -279,7 +279,8 @@ export const useBrowserStore = defineStore("browser", () => {
     }
     setCurrentAccount(id);
     breadcrumb.value = [ROOT];
-    await Promise.all([loadFiles(), loadFavorites(id, { silent: true })]);
+    void loadFavorites(id, { silent: true });
+    await loadFiles();
   }
 
   async function openDirectory(
@@ -288,21 +289,23 @@ export const useBrowserStore = defineStore("browser", () => {
     opts?: LoadFilesOptions,
   ) {
     const previous = breadcrumb.value;
+    const previousFiles = files.value;
     const sameAccount = currentAccountId.value === accountId;
     if (!accounts.value.some((a) => a.id === accountId)) {
-      await ensureValidCurrentAccount();
-      if (currentAccountId.value === null) return;
-    } else {
-      const changedAccount = currentAccountId.value !== accountId;
-      setCurrentAccount(accountId);
-      if (changedAccount || favoritesAccountId.value !== accountId) {
-        await loadFavorites(accountId, { silent: true });
-      }
+      if (await ensureValidCurrentAccount()) await loadFiles(opts);
+      return;
+    }
+    setCurrentAccount(accountId);
+    if (!sameAccount || favoritesAccountId.value !== accountId) {
+      void loadFavorites(accountId, { silent: true });
     }
     breadcrumb.value = crumbs.length ? cloneCrumbs(crumbs) : [ROOT];
     if (await loadFiles(opts)) return;
     // 同一账号内跳转失败就退回原路径；跨账号时账号已经切走，不回滚
-    if (sameAccount) breadcrumb.value = previous;
+    if (sameAccount) {
+      breadcrumb.value = previous;
+      files.value = previousFiles;
+    }
   }
 
   async function fetchCacheHitRate() {
@@ -348,7 +351,7 @@ export const useBrowserStore = defineStore("browser", () => {
       if (!silent) toast.error(error.value);
       return false;
     } finally {
-      if (!silent && requestSeq === loadFilesSeq) loading.value = false;
+      if (requestSeq === loadFilesSeq) loading.value = false;
     }
   }
 
